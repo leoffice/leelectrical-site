@@ -1,10 +1,28 @@
 /**
- * Permits module — meter application + functionalities lock-in + feature flag.
+ * Permits / Applications module — architecture boundary + feature flag +
+ * meter application + functionalities lock-in.
+ *
+ * Acceptance (LEPRO_UNIVERSAL_ARCHIVE_AND_PERMITS_MODULE_SPEC §2):
+ *  - modular surface behind per-tenant flag
+ *  - OFF by default on all plan tiers
+ *  - no nav / route when off
+ *  - switch-on via moduleOverrides only (no rebuild)
  */
 import { describe, it, expect } from "vitest";
 import {
   MODULE_KEY,
   isPermitsEnabled,
+  CONED_STAGES,
+  CONED_STAGE_LABELS,
+  DOB_STAGES,
+  STAGE_BUCKETS,
+  buildPermitBoard,
+  isActionNeeded,
+  createPermitRecord,
+  createPermitEvent,
+  appendPermitEvent,
+  jobPermitHealth,
+  normalizeAgency,
   METER_APPLICATION_OPTIONS,
   METER_APPLICATION_VALUES,
   isValidMeterApplication,
@@ -25,7 +43,7 @@ import {
   resolveTenantConfig,
   resolveModules,
 } from "../src/lib/tenantConfig.js";
-import { isRouteAllowed } from "../src/lib/tenantNav.js";
+import { isRouteAllowed, visibleNavItems } from "../src/lib/tenantNav.js";
 
 describe("permits module boundary", () => {
   it("exports stable MODULE_KEY", () => {
@@ -35,13 +53,16 @@ describe("permits module boundary", () => {
   it("is enabled for LE seed, off for white-label full", () => {
     const le = resolveTenantConfig(LE_TENANT_SEED);
     expect(isPermitsEnabled(le)).toBe(true);
+    expect(isRouteAllowed("/permits", le)).toBe(true);
     const wl = resolveTenantConfig({
       tenantId: "acme",
       internal: false,
       plan: { tier: "full" },
     });
     expect(isPermitsEnabled(wl)).toBe(false);
+    expect(isRouteAllowed("/permits", wl)).toBe(false);
     expect(isRouteAllowed("/applications", wl)).toBe(false);
+    expect(visibleNavItems(wl).some((i) => i.module === "permits")).toBe(false);
   });
 
   it("plan tiers leave permits off (override path only)", () => {
@@ -51,6 +72,81 @@ describe("permits module boundary", () => {
     expect(
       resolveModules({ plan: { tier: "pro" }, moduleOverrides: { permits: true } }).permits
     ).toBe(true);
+  });
+
+  it("switch-on later: override alone surfaces nav + route without rebuild", () => {
+    const off = resolveTenantConfig({
+      tenantId: "acme",
+      internal: false,
+      plan: { tier: "full" },
+      moduleOverrides: {},
+    });
+    expect(isPermitsEnabled(off)).toBe(false);
+    expect(isRouteAllowed("/permits", off)).toBe(false);
+
+    const on = resolveTenantConfig({
+      tenantId: "acme",
+      internal: false,
+      plan: { tier: "full" },
+      moduleOverrides: { permits: true },
+    });
+    expect(isPermitsEnabled(on)).toBe(true);
+    expect(isRouteAllowed("/permits", on)).toBe(true);
+    expect(visibleNavItems(on).some((i) => i.to === "/permits")).toBe(true);
+  });
+
+  it("public API exposes stages + board + model (integration surface)", () => {
+    expect(CONED_STAGES).toContain("final_checklist_wait");
+    expect(CONED_STAGES).toContain("at_risk");
+    expect(CONED_STAGE_LABELS.final_checklist_wait).toMatch(/checklist/i);
+    expect(DOB_STAGES).toContain("permit_issued");
+    expect(STAGE_BUCKETS).toEqual(
+      expect.arrayContaining(["Open", "Waiting-on-us", "Scheduled", "At-risk", "Passed", "Terminal"])
+    );
+    expect(typeof buildPermitBoard).toBe("function");
+    expect(typeof isActionNeeded).toBe("function");
+    expect(typeof createPermitRecord).toBe("function");
+  });
+});
+
+describe("permit model (§3.4)", () => {
+  it("createPermitRecord attaches one-to-one job link + agency normalize", () => {
+    const p = createPermitRecord({
+      jobId: "J-9",
+      agency: "city",
+      primaryKey: "B01327979",
+      addressNormalized: "417 Winthrop St",
+    });
+    expect(p.jobId).toBe("J-9");
+    expect(p.agency).toBe("dob");
+    expect(p.primaryKey).toBe("B01327979");
+    expect(p.source).toBe("manual");
+    expect(p.events).toEqual([]);
+    expect(normalizeAgency("con-ed")).toBe("coned");
+  });
+
+  it("appendPermitEvent is append-only and caps trail", () => {
+    let p = createPermitRecord({ agency: "coned", primaryKey: "MC-1" });
+    const ev = createPermitEvent({
+      eventType: "coned.final_inspection_scheduled",
+      rawSourceRef: "msg-1",
+      parsedFields: { dateTime: "2026-07-21T10:30:00" },
+    });
+    p = appendPermitEvent(p, ev);
+    expect(p.events).toHaveLength(1);
+    expect(p.events[0].eventType).toBe("coned.final_inspection_scheduled");
+    expect(() => createPermitEvent({})).toThrow(/eventType/);
+  });
+
+  it("jobPermitHealth rolls up worst health + blocking", () => {
+    const h = jobPermitHealth([
+      { health: "ok", blocksCloseout: false, stageBucket: "Open" },
+      { health: "at-risk", blocksCloseout: false, stageBucket: "At-risk" },
+      { health: "blocked-by-us", blocksCloseout: true, stageBucket: "Waiting-on-us" },
+    ]);
+    expect(h.health).toBe("blocked-by-us");
+    expect(h.hasBlockingPermit).toBe(true);
+    expect(h.count).toBe(3);
   });
 });
 
