@@ -49,11 +49,12 @@ describe("qboEnabled", () => {
     expect(resolveDocSource("local")).toBe("local");
   });
 
-  it("docs on allows qbo source", () => {
+  it("docs on still forces local source (LE Pro send-only red line)", () => {
     setQuickbooksFeatureEnabled(true);
     setQuickbooksDocsFeatureEnabled(true);
     expect(isQuickbooksDocsEnabled()).toBe(true);
-    expect(resolveDocSource("qbo")).toBe("qbo");
+    // Levi 2026-08-21 — QuickBooks email path is locked off; resolve always local.
+    expect(resolveDocSource("qbo")).toBe("local");
   });
 
   it("plan free module disables QuickBooks even if feature on", () => {
@@ -140,7 +141,8 @@ describe("qboEnabled", () => {
     setQuickbooksDocFeatureEnabled("estimate", false);
     expect(isQuickbooksDocEnabled("invoice")).toBe(true);
     expect(isQuickbooksDocEnabled("estimate")).toBe(false);
-    expect(resolveDocSource("qbo", undefined, "invoice")).toBe("qbo");
+    // Send-only red line: even with invoice switch on, resolve stays local.
+    expect(resolveDocSource("qbo", undefined, "invoice")).toBe("local");
     expect(resolveDocSource("qbo", undefined, "estimate")).toBe("local");
     // Unset per-doc keys fall back to the umbrella.
     localStorage.removeItem("lepro_feature_quickbooks_invoices");

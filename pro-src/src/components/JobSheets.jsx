@@ -172,58 +172,16 @@ export function useDoSend() {
       kind === "invoice" &&
       due > 0.01 &&
       opts.includePaymentLink !== false;
-    // Settings / plan can force local-only (white-label, QuickBooks off).
-    const docSource =
-      resolveDocSource(opts.docSource === DOC_SOURCE_QBO ? DOC_SOURCE_QBO : DOC_SOURCE_LOCAL) ===
-      DOC_SOURCE_QBO
-        ? DOC_SOURCE_QBO
-        : DOC_SOURCE_LOCAL;
+    // Levi 2026-08-21 RED LINE — customer email only via LE Pro local PDF.
+    resolveDocSource(opts.docSource); // still coerce any requested qbo → local
     const message = String(opts.message || "").trim();
     const subject = String(opts.subject || "").trim();
     const label = kind === "invoice" ? "Invoice" : "Estimate";
-    const via = docSource === DOC_SOURCE_QBO ? "QuickBooks" : "local PDF";
     const wait = opts.wait === true;
-
-    // QuickBooks path — command bus (host has QBO credentials). Fast queue.
-    if (docSource !== DOC_SOURCE_LOCAL) {
-      // Picker selection rides to the host so the QBO email carries the same files.
-      const pickedAtts = Array.isArray(opts.attachmentRows)
-        ? {
-            attachments: opts.attachmentRows,
-            includeAttachmentsInEmail: opts.attachmentRows.length > 0,
-          }
-        : {};
-      const payload =
-        kind === "invoice"
-          ? {
-              email,
-              invoiceNo: no,
-              customer: job.customer || "",
-              amount: String(due || "").replace(/[$,]/g, ""),
-              includePaymentLink: withPay,
-              docSource: DOC_SOURCE_QBO,
-              message,
-              subject,
-              job,
-              ...pickedAtts,
-            }
-          : { email, estimateNo: no, docSource: DOC_SOURCE_QBO, message, subject, job, ...pickedAtts };
-      const idk =
-        kind === "invoice" && withPay
-          ? "send_invoice_pay:qbo:" + no + ":" + Date.now()
-          : "send_" + kind + ":qbo:" + no + ":" + Date.now();
-      await enqueue("send_" + kind, job.id, payload, "deterministic", idk);
-      showToast(
-        withPay
-          ? "Sending " + via + " with payment link — you'll get a toast when it lands"
-          : "Sending " + via + " — you'll get a toast when it lands"
-      );
-      return { ok: true, queued: true };
-    }
 
     // LOCAL: never queue without pdfB64. Build PDF once; reuse on host retry.
     if (!canGenerateLocalDoc(job, kind)) {
-      const err = "Add line items on this job to build a local PDF — or send the QuickBooks file";
+      const err = "Add line items on this job to build a local PDF before sending";
       showToast(err);
       return { ok: false, error: err, pending: true };
     }
@@ -895,6 +853,19 @@ export function MarkPaidSheet({
       .map((r) => "#" + (r.live.invoiceNo || "?"))
       .join(" + ");
     const email = String(results[0].live.email || "").trim();
+    // SNAPPY: toast + close now; receipt email is background.
+    showToast(
+      "Split " +
+        fmt$(totalN) +
+        " across " +
+        results.length +
+        " invoices (" +
+        invLabel +
+        ")" +
+        (email ? " · emailing receipt…" : "") +
+        trainNote
+    );
+    onClose();
     if (email && totalN > 0) {
       const body = {
         jobId: results[0].live.id,
@@ -908,55 +879,12 @@ export function MarkPaidSheet({
         payDate: String(baseEntry.date || todayStr()).slice(0, 10),
         force: true,
       };
-      fetch(functionsBase() + "/payment-confirm-email", {
+      void fetch(functionsBase() + "/payment-confirm-email", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-      })
-        .then((r) => r.json().catch(() => ({})))
-        .then((res) => {
-          if (res?.sent || res?.ok) {
-            showToast(
-              "Split " +
-                fmt$(totalN) +
-                " across " +
-                results.length +
-                " invoices (" +
-                invLabel +
-                ") · receipt emailed" +
-                trainNote
-            );
-          } else {
-            showToast(
-              "Split " +
-                fmt$(totalN) +
-                " across " +
-                results.length +
-                " invoices (" +
-                invLabel +
-                ")" +
-                trainNote
-            );
-          }
-        })
-        .catch(() => {
-          showToast(
-            "Split " + fmt$(totalN) + " across " + results.length + " invoices" + trainNote
-          );
-        });
-    } else {
-      showToast(
-        "Split " +
-          fmt$(totalN) +
-          " across " +
-          results.length +
-          " invoices (" +
-          invLabel +
-          ")" +
-          trainNote
-      );
+      }).catch(() => {});
     }
-    onClose();
   };
 
   const stagePaymentOnJob = (targetJob, entry) => {
@@ -992,78 +920,50 @@ export function MarkPaidSheet({
     const { patch, remaining, payAmtN, lastPay } = staged;
     const trainNote = trained ? " · Your fixes train the check reader" : "";
 
-    // LE Pro payment confirmation (not QuickBooks).
-    void Promise.resolve().then(() => {
-      const email = String(live.email || "").trim();
-      if (email && payAmtN > 0) {
-        // Levi 2026-08-05: receipt shows applied-to-invoice vs total (with fee) + deposit wording.
-        const feeN = parseAmount(withStamp.fee || withStamp.processingFee || 0);
-        const totalN =
-          parseAmount(withStamp.totalCharged || withStamp.chargedTotal || 0) ||
-          (feeN > 0 ? payAmtN + feeN : payAmtN);
-        const progressPct = Number(live.invoiceProgressPct);
-        const partialQty = (live.invoiceLines || []).some((ln) => {
-          const q = parseAmount(ln?.qty);
-          return q > 0 && q < 0.999;
-        });
-        const isDeposit =
-          remaining > 0.01 ||
-          (Number.isFinite(progressPct) && progressPct > 0 && progressPct < 99.99) ||
-          partialQty;
-        const body = {
-          jobId: live.id,
-          invoiceNo: String(live.invoiceNo || "").trim(),
-          amount: payAmtN,
-          amountApplied: payAmtN,
-          totalCharged: totalN,
-          processingFee: feeN > 0 ? feeN : undefined,
-          balance: remaining,
-          isDeposit: !!isDeposit,
-          ref: String(withStamp.ref || lastPay.ref || "").trim(),
-          payDate: String(withStamp.date || todayStr()).slice(0, 10),
-          force: true,
-        };
-        fetch(functionsBase() + "/payment-confirm-email", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        })
-          .then((r) => r.json().catch(() => ({})))
-          .then((res) => {
-            if (res?.sent || res?.ok) {
-              showToast("Payment saved · receipt emailed to " + email + trainNote);
-            } else if (res?.skipped) {
-              showToast(
-                (patch.paid ? "Paid" : "Payment saved") +
-                  " · receipt skipped (" +
-                  (res.reason || "deduped") +
-                  ")" +
-                  trainNote
-              );
-            } else {
-              showToast(
-                (patch.paid ? "Paid" : "Payment of " + fmt$(payAmtN) + " saved") +
-                  " · receipt not sent — check customer email" +
-                  trainNote
-              );
-            }
-          })
-          .catch(() => {
-            showToast(
-              (patch.paid ? "Paid" : "Payment saved") + " · could not reach receipt mailer" + trainNote
-            );
-          });
-      } else {
-        showToast(
-          (patch.paid ? "Marked paid" : "Payment of " + fmt$(payAmtN) + " saved") +
-            (email ? "" : " · no email on job for receipt") +
-            trainNote
-        );
-      }
-      // QBO already enqueued in persistPaymentLine.
-    });
-
+    // SNAPPY: toast + close immediately. Receipt email is background only.
+    const email = String(live.email || "").trim();
+    showToast(
+      (patch.paid ? "Marked paid" : "Payment of " + fmt$(payAmtN) + " saved") +
+        (email ? " · emailing receipt…" : " · no email on job for receipt") +
+        trainNote
+    );
     onClose();
+
+    if (email && payAmtN > 0) {
+      // Levi 2026-08-05: receipt shows applied-to-invoice vs total (with fee) + deposit wording.
+      const feeN = parseAmount(withStamp.fee || withStamp.processingFee || 0);
+      const totalN =
+        parseAmount(withStamp.totalCharged || withStamp.chargedTotal || 0) ||
+        (feeN > 0 ? payAmtN + feeN : payAmtN);
+      const progressPct = Number(live.invoiceProgressPct);
+      const partialQty = (live.invoiceLines || []).some((ln) => {
+        const q = parseAmount(ln?.qty);
+        return q > 0 && q < 0.999;
+      });
+      const isDeposit =
+        remaining > 0.01 ||
+        (Number.isFinite(progressPct) && progressPct > 0 && progressPct < 99.99) ||
+        partialQty;
+      const body = {
+        jobId: live.id,
+        invoiceNo: String(live.invoiceNo || "").trim(),
+        amount: payAmtN,
+        amountApplied: payAmtN,
+        totalCharged: totalN,
+        processingFee: feeN > 0 ? feeN : undefined,
+        balance: remaining,
+        isDeposit: !!isDeposit,
+        ref: String(withStamp.ref || lastPay.ref || "").trim(),
+        payDate: String(withStamp.date || todayStr()).slice(0, 10),
+        force: true,
+      };
+      void fetch(functionsBase() + "/payment-confirm-email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    }
+    // QBO already enqueued in persistPaymentLine.
   };
 
   const commitProofPayment = (targetJob, { amount: useAmt, ref: useRef, verified }) => {
@@ -1261,16 +1161,11 @@ export function MarkPaidSheet({
       } catch {
         learningEntries = [];
       }
-      // Process mode needs MICR routing/account → check reader. Record ACH uses conf screenshot.
-      const kindHint =
-        isCheck || (isAch && payIntent === "process")
-          ? "check"
-          : isZelle
-            ? "zelle"
-            : isAch
-              ? "ach"
-              : "check";
-      const forceKind = kindHint === "ach" ? undefined : kindHint;
+      // Paper check deposits land on ACH + Martin Dorkin ("paper check is ACH now").
+      // Always prefer the check reader for Check/ACH photos — dual Zelle fallback was
+      // slow and poisoned payer as Martin Dorkin when Autofill missed.
+      const kindHint = isZelle ? "zelle" : "check";
+      const forceKind = kindHint;
       let { extracted, kind: detectedKind } = await analyzePaymentImage(
         visionB64,
         visionMime || "image/jpeg",
@@ -1340,51 +1235,68 @@ export function MarkPaidSheet({
   const recordWithScreenshot = async () => {
     if (!validateManual()) return;
     if (recordLockRef.current) return;
-    // Snappy path: Autofill already read the photo — never re-hit vision on Record.
+    // SNAPPY (Levi 2026-08-17): never block Record on vision when amount is already
+    // filled (manual type-in or a prior Autofill). Re-hitting the reader was the
+    // multi-second "Reading screenshot…" freeze after Autofill missed.
     const haveExtract = autofillDone && autofillExtracted;
-    if (haveExtract) {
-      const extracted = autofillExtracted;
-      if (isCheck) {
-        const checkRef = String(extracted.confirmationNumber || extracted.checkNumber || ref || "").trim();
+    const fieldsReady = payAmt > 0;
+    if (haveExtract || fieldsReady) {
+      if (haveExtract && isCheck) {
+        const extracted = autofillExtracted;
+        const checkRef = String(
+          extracted.confirmationNumber || extracted.checkNumber || ref || ""
+        ).trim();
         if (checkRef) setRef(checkRef);
         commitProofPayment(job, { ref: checkRef || ref, verified: true });
         return;
       }
-      // Zelle / ACH: if amount already matches open balance / entered fields, commit now.
-      const conf = String(extracted.confirmationNumber || ref || "").trim();
-      const result = reconcileZellePayment({
-        extracted,
-        entered: { amount: payAmt, ref: conf || ref, date: dt, invoiceNo: inv },
-        job,
-        jobs,
-      });
-      if (result.status === "full_match") {
-        setPaymentVerified(true);
-        if (result.confirmationRef) setRef(result.confirmationRef);
-        commitProofPayment(job, {
-          ref: result.confirmationRef || conf || ref,
-          verified: true,
+      if (haveExtract && (isZelle || isAch)) {
+        const extracted = autofillExtracted;
+        const conf = String(extracted.confirmationNumber || ref || "").trim();
+        const result = reconcileZellePayment({
+          extracted,
+          entered: { amount: payAmt, ref: conf || ref, date: dt, invoiceNo: inv },
+          job,
+          jobs,
         });
+        if (result.status === "full_match") {
+          setPaymentVerified(true);
+          if (result.confirmationRef) setRef(result.confirmationRef);
+          commitProofPayment(job, {
+            ref: result.confirmationRef || conf || ref,
+            verified: true,
+          });
+          return;
+        }
+        // Mismatch UI — still no network, just the reconcile sheet.
+        setZelleReconcile(result);
         return;
       }
-      // Mismatch UI — still no network, just the reconcile sheet.
-      setZelleReconcile(result);
+      // Amount already typed — save like manual; photo stays as proof + trains reader.
+      commitProofPayment(job, { ref, verified: Boolean(autofillDone) });
       return;
     }
+    // Amount still empty + photo attached: one vision pass to try to fill, then commit.
     setVisionAnalyzing(true);
     try {
       const extracted = await analyzePaymentScreenshot(
         proofB64,
         proofFile?.type || "image/jpeg",
-        proofKind
+        isAch || isCheck ? "check" : proofKind
       );
       setAutofillExtracted(extracted);
-      // Only mark Autofilled green when amount/ref actually present.
       setAutofillDone(hasStrongPaymentAutofill(extracted));
-      if (isCheck) {
-        const checkRef = String(extracted.confirmationNumber || extracted.checkNumber || ref || "").trim();
+      if (isCheck || isAch) {
+        const checkRef = String(
+          extracted.confirmationNumber || extracted.checkNumber || ref || ""
+        ).trim();
         if (checkRef) setRef(checkRef);
-        commitProofPayment(job, { ref: checkRef, verified: true });
+        if (extracted?.amount > 0) setAmt(fmtAmountField(extracted.amount));
+        commitProofPayment(job, {
+          amount: extracted?.amount > 0 ? extracted.amount : undefined,
+          ref: checkRef || ref,
+          verified: hasStrongPaymentAutofill(extracted),
+        });
         return;
       }
       const result = reconcileZellePayment({
@@ -1404,7 +1316,9 @@ export function MarkPaidSheet({
       }
       setZelleReconcile(result);
     } catch (e) {
-      showToast("Screenshot read failed — " + String((e && e.message) || "enter reference manually"));
+      showToast(
+        "Screenshot read failed — " + String((e && e.message) || "enter amount and tap Record again")
+      );
     } finally {
       setVisionAnalyzing(false);
     }
@@ -1412,7 +1326,8 @@ export function MarkPaidSheet({
 
   const onRecordPayment = () => {
     if (recordLockRef.current || processing) return;
-    if (hasProof && proofB64) {
+    // Photo attached → proof path (snappy when fields filled). Else plain manual.
+    if ((isCheck || isZelle || isAch) && proofB64) {
       void recordWithScreenshot();
       return;
     }
@@ -1612,9 +1527,7 @@ export function MarkPaidSheet({
     setAutofillDone(false);
     setAutofillExtracted(null);
     visionAmountLockedRef.current = false;
-    // Auto-read for Check / Zelle / ACH / unchosen method (Attach a picture path).
-    const autoRead = isZelle || isAch || isCheck;
-    // Photo path defaults to ACH (paper check is ACH now).
+    // Photo path defaults to ACH (paper check deposits → Martin Dorkin).
     if (!mth) setMth("ACH");
     const isImage = String(file.type || "").startsWith("image/");
     try {
@@ -1625,12 +1538,9 @@ export function MarkPaidSheet({
         showToast("File attached — enter details and tap Record");
         return;
       }
-      if (autoRead) {
-        showToast("Reading payment photo…");
-        await runAutofill(b64, file);
-      } else {
-        showToast("Image attached — tap Autofill or Record");
-      }
+      // Always Autofill on image attach (including when method was just defaulted).
+      showToast("Reading payment photo…");
+      await runAutofill(b64, file);
     } catch {
       showToast("Could not read that file");
       setProofFile(null);

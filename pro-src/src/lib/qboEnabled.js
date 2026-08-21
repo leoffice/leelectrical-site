@@ -64,8 +64,15 @@ export function isQuickbooksDocsEnabled(config = activeTenantConfig(), features)
   );
 }
 
-/** Force local doc source when QB docs are off. */
+/**
+ * Levi 2026-08-21 RED LINE — customer-facing send/view-send always LE Pro local PDF.
+ * QuickBooks may still sync books in the background; email never goes through QB.
+ */
+export const LE_PRO_SEND_ONLY = true;
+
+/** Force local doc source when QB docs are off — or when LE Pro send-only is locked. */
 export function resolveDocSource(requested, config, docKind) {
+  if (LE_PRO_SEND_ONLY) return "local";
   const on = docKind ? isQuickbooksDocEnabled(docKind, config) : isQuickbooksDocsEnabled(config);
   if (!on) return "local";
   return requested === "qbo" ? "qbo" : "local";

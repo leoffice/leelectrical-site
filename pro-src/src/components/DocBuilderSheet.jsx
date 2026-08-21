@@ -2004,25 +2004,25 @@ export default function DocBuilderSheet({
       const withPay = !!(opts.includePaymentLink && kind === "invoice");
       const customMsg = String(opts.message || "").trim();
 
-      if (needsCustomer && docSource === DOC_SOURCE_QBO) {
+      if (needsCustomer && qboOn) {
+        // Books sync needs a QBO customer first. Email stays LE Pro local (red line).
         stashPendingDocSync(jobId, {
           commands,
           attachments: attsForQbo,
           emailAttachments: attsForEmail,
-          send,
+          send: false, // never resume as QuickBooks email
           kind,
           email: emailTo,
           message: customMsg,
           includePaymentLink: withPay,
-          docSource,
+          docSource: DOC_SOURCE_LOCAL,
         });
         enqueueCustomerQboSync(enqueue, jobId, activeJob, "");
         showToast(
           send
-            ? "Setting up customer in QuickBooks first — then your " +
+            ? "Setting up customer in QuickBooks for the books — send the " +
               (kind === "estimate" ? "estimate" : "invoice") +
-              " will go out to " +
-              emailTo
+              " from LE Pro once it is ready"
             : "Setting up customer in QuickBooks first — then your " +
               (kind === "estimate" ? "estimate" : "invoice") +
               " will sync"
@@ -2240,6 +2240,20 @@ export default function DocBuilderSheet({
             );
           }
         };
+        // Books sync still goes to QuickBooks when enabled — email already went LE Pro local.
+        // Keep payload.send=true as "customer was emailed" intent; host must NOT QBO-email.
+        if (qboOn && commands.length) {
+          for (let i = 0; i < commands.length; i++) {
+            const cmd = commands[i];
+            const payload = {
+              ...cmd.payload,
+              email: emailTo || cmd.payload.email,
+              send: true,
+              attachments: i === 0 ? attsForQbo : [],
+            };
+            await enqueue(cmd.type, jobId, payload, "judgment", cmd.idk);
+          }
+        }
         runLocalBg().catch(() => {
           showToast("Send hit a snag — open the invoice and try again");
         });
@@ -2276,33 +2290,13 @@ export default function DocBuilderSheet({
           );
         }
 
+        // Levi 2026-08-21 RED LINE: never queue QuickBooks email after create.
         if (send && emailTo) {
-          const noKey = kind === "estimate" ? "estimateNo" : "invoiceNo";
-          const no = activeJob[noKey];
-          if (no) {
-            await enqueue(
-              "send_" + kind,
-              jobId,
-              {
-                email: emailTo,
-                [noKey]: no,
-                message: customMsg || undefined,
-                includePaymentLink: withPay,
-                docSource: DOC_SOURCE_QBO,
-                attachments: attsForEmail,
-                includeAttachmentsInEmail: attsForEmail.length > 0,
-              },
-              "deterministic",
-              "send_" + kind + ":" + no
-            );
-            logSend(
-              jobId,
-              (kind === "estimate" ? "Estimate" : "Invoice") +
-                " send queued after create" +
-                (withPay ? " + payment link" : ""),
-              emailTo
-            );
-          }
+          showToast(
+            "Saved to QuickBooks — send the " +
+              (kind === "estimate" ? "estimate" : "invoice") +
+              " from LE Pro (local PDF), not through QuickBooks"
+          );
         }
 
         await downloadLocalPdf(buildPdfJob(activeJob, jobPatch));

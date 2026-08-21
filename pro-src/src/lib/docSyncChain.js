@@ -121,22 +121,10 @@ export async function flushPendingDocSync({ enqueue, logSend, jobId, job, bundle
     );
   }
 
-  if (send && job.email) {
-    const noKey = kind === "estimate" ? "estimateNo" : "invoiceNo";
-    const no = job[noKey];
-    if (no) {
-      await enqueue(
-        "send_" + kind,
-        jobId,
-        { email: job.email, [noKey]: no },
-        "deterministic",
-        "send_" + kind + ":" + no
-      );
-      if (logSend) {
-        logSend(jobId, (kind === "estimate" ? "Estimate" : "Invoice") + " send queued after create", job.email);
-      }
-    }
-  }
+  // Levi 2026-08-21 RED LINE: do not queue QuickBooks (or host) email from this
+  // resume path — customer-facing send is LE Pro local PDF only, from the app.
+  void send;
+  void logSend;
 
   return true;
 }

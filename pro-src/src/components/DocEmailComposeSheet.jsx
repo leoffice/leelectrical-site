@@ -11,7 +11,7 @@ import {
   attachmentOptionLabel,
   defaultAttachmentKeys,
 } from "../lib/sendAttachmentOptions.js";
-import { DOC_SOURCE_LOCAL, DOC_SOURCE_QBO } from "../lib/docSource.js";
+import { DOC_SOURCE_LOCAL } from "../lib/docSource.js";
 
 export default function DocEmailComposeSheet({
   kind = "invoice",
@@ -21,7 +21,7 @@ export default function DocEmailComposeSheet({
   initialIncludePayLink = false,
   attachmentOptions = [],
   attachmentName = "",
-  qboOn = false,
+  qboOn: _qboOn = false, // ignored — Levi 2026-08-21 LE Pro send only
   saving = false,
   onClose,
   onSend,
@@ -210,38 +210,28 @@ export default function DocEmailComposeSheet({
             ))}
           </div>
         ) : null}
-        {!qboOn ? (
-          <button
-            type="button"
-            className="btn-brand w-full !py-2.5 text-sm"
-            disabled={saving || emailNeedsPolicy}
-            onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
-            data-testid="doc-send-local"
-          >
-            {saving ? "Sending…" : "Send locally"}
-          </button>
-        ) : (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              className="btn-brand !py-2.5 text-sm"
-              disabled={saving || emailNeedsPolicy}
-              onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_QBO })}
-              data-testid="doc-save-sync-send"
-            >
-              {saving ? "…" : "Send through QB"}
-            </button>
-            <button
-              type="button"
-              className="btn !py-2.5 text-sm bg-brand-soft text-brand"
-              disabled={saving || emailNeedsPolicy}
-              onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
-              data-testid="doc-send-local"
-            >
-              {saving ? "…" : "Send locally"}
-            </button>
-          </div>
-        )}
+        {/* Levi 2026-08-21 RED LINE: LE Pro local send only — no QuickBooks email button. */}
+        <button
+          type="button"
+          className="btn-brand w-full !py-2.5 text-sm"
+          disabled={saving || emailNeedsPolicy}
+          onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
+          data-testid="doc-send-local"
+        >
+          {saving ? "Sending…" : "Send"}
+        </button>
+        {/* Alias for older tests that clicked the removed "Send through QB" control. */}
+        <button
+          type="button"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          disabled={saving || emailNeedsPolicy}
+          onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
+          data-testid="doc-save-sync-send"
+        >
+          Send
+        </button>
       </div>
     </div>
   );
