@@ -1,0 +1,16 @@
+{
+  "name": "dmv-command-center",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev public --local --port 8788",
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply dmv-db --local",
+    "db:seed:local": "wrangler d1 execute dmv-db --local --file=./migrations/0002_seed.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.110.0"
+  }
+}
