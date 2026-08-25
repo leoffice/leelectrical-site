@@ -120,7 +120,7 @@ export async function onRequest(context) {
     sources: {
       nycTickets: "NYC Open Data nc67-uf89 (public)",
       vinDecode: "NHTSA vPIC (public)",
-      licenseIntake: "Photo OCR / barcode text → confirm",
+      licenseIntake: "Photo upload (in-app OCR) / barcode text → confirm",
       notAutomated: [
         "NYS DMV owner/driver abstracts (paid DPPA Record Search)",
         "NJ MVC portal scrapes",

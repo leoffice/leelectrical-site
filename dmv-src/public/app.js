@@ -202,7 +202,7 @@ function renderBoard() {
       <div class="sources">
         <div>✅ NYC parking / camera open tickets — City Open Data (by plate)</div>
         <div>✅ VIN decode (year / make / model) — NHTSA public API</div>
-        <div>✅ License & registration — your photo / pasted text → confirm → save</div>
+        <div>✅ License & registration — photo upload reads text in-app → confirm → save</div>
         <div>⚠️ Not auto-scraped (needs official paid/legal access later): NY DMV driver & registration abstracts, NJ portal scrapes, statewide moving tickets</div>
       </div>
     </div>
