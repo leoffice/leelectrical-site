@@ -252,6 +252,7 @@ export default function CustomerView() {
     } catch {}
     setImportTimedOut(false);
     setImporting(true);
+    showToast("Importing in the background…");
     await enqueue(
       "import_customer",
       "import-" + importKey,
@@ -259,14 +260,24 @@ export default function CustomerView() {
       "deterministic",
       idk
     );
+    // Don't block the UI up to 120s — poll in background (Levi 2026-08-26 snappy).
     const testMode = typeof import.meta !== "undefined" && import.meta.env && import.meta.env.MODE === "test";
-    const wait = await waitForCommandDone(api, idk, { maxMs: testMode ? 80 : 120000, intervalMs: testMode ? 15 : 2000 });
-    await refreshJobs?.(true);
-    if (wait.ok) showToast("Import finished — refreshing customer");
-    else if (wait.timeout) showToast("Still pulling — give it another moment");
-    else showToast(String(wait.cmd?.error || "Import failed"));
-    setImporting(false);
-    if (!wait.ok && !wait.timeout) setImportTimedOut(true);
+    void (async () => {
+      const wait = await waitForCommandDone(api, idk, {
+        maxMs: testMode ? 80 : 120000,
+        intervalMs: testMode ? 15 : 2000,
+      });
+      await refreshJobs?.(true);
+      setImporting(false);
+      if (wait.ok) showToast("Import finished — refreshing customer");
+      else if (wait.timeout) {
+        setImportTimedOut(true);
+        showToast("Still pulling — tap retry if it doesn't land");
+      } else {
+        setImportTimedOut(true);
+        showToast(String(wait.cmd?.error || "Import failed"));
+      }
+    })();
   };
 
   if (!displayJobs.length) {

@@ -20,6 +20,7 @@ import {
   isProgressInvoiceJob,
   parseBalanceFromNotes,
 } from "./payments.js";
+import { contractTotalForJob } from "./progressBilling.js";
 
 /** True when a job is an actual invoice (has an invoice #). Estimates/leads are not. */
 export function isInvoiceJob(job) {
@@ -291,6 +292,31 @@ export function isJobFullyPaid(job) {
   return due <= 0.01 && invoiceTotal(job) > 0 && amountPaid(job) >= invoiceTotal(job) - 0.01;
 }
 
+/** Progress draw settled on this invoice while contract remainder is still unbilled. */
+export function isDepositDrawSettled(job) {
+  if (!job || !isProgressInvoiceJob(job) || !isJobFullyPaid(job)) return false;
+  const contract = contractTotalForJob(job);
+  const invoiced = invoiceTotal(job);
+  if (contract > invoiced + 0.01) return true;
+  const pct = parseAmount(job.invoiceProgressPct);
+  return pct > 0 && pct < 99.99;
+}
+
+/** Unbilled remainder of the contract on a progress invoice (else 0). */
+export function unbilledContractAmount(job) {
+  if (!job || !isProgressInvoiceJob(job)) return 0;
+  const rem = contractTotalForJob(job) - invoiceTotal(job);
+  return rem > 0 ? rem : 0;
+}
+
+/** Job-face status chip: deposit draw vs true full pay. */
+export function paymentFaceLabel(job) {
+  if (!job) return null;
+  if (isDepositDrawSettled(job)) return "Deposit paid in full";
+  if (isJobFullyPaid(job)) return "Paid in full";
+  return null;
+}
+
 export function fmtAmountDue(job) {
   if (!job) return "";
   // Job face: provisional renew shows the fee, not "Paid"
@@ -301,6 +327,7 @@ export function fmtAmountDue(job) {
   // Balance is truth — never show "Paid" while money is still open.
   const n = openBalance(job);
   if (n > 0.01) return fmt$(n);
+  if (isDepositDrawSettled(job)) return "Deposit paid";
   if (isJobFullyPaid(job) || job.paid) return "Paid";
   return n > 0 ? fmt$(n) : "";
 }

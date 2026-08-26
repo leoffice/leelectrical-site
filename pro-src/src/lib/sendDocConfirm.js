@@ -256,10 +256,10 @@ export function canApproveSendConfirm(model) {
   return true;
 }
 
-/** Brief beat after Approve & send before the sheet closes. */
-export const SEND_CONFIRM_CLOSE_MS = 1000;
+/** Close immediately on kick — PDF/network must not hold the sheet (Levi 2026-08-26). */
+export const SEND_CONFIRM_CLOSE_MS = 0;
 
-/** After a successful send: wait briefly then close (approve-and-send UX). */
+/** After a successful send: close right away (approve-and-send UX). */
 export async function afterSendApprovedClose({ ok, onClose, delayMs = SEND_CONFIRM_CLOSE_MS }) {
   if (!ok) return false;
   if (delayMs > 0) {

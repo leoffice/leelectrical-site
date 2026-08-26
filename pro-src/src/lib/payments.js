@@ -63,6 +63,18 @@ export function isProgressInvoiceJob(job) {
   if (lines.some((ln) => ln.progressBilling || (parseAmount(ln.qty) > 0 && parseAmount(ln.qty) < 0.9999))) {
     return true;
   }
+  // Partial amount vs rate×qty (50% deposit with qty still 1) — Levi Inv #251885 class.
+  if (
+    lines.some((ln) => {
+      const rate = parseAmount(ln?.unitPrice) || parseAmount(ln?.rate) || 0;
+      const qty = parseAmount(ln?.qty) || 1;
+      const amt = parseAmount(ln?.amount);
+      const face = amt > 0 ? amt : rate * qty;
+      return rate > 0.01 && qty > 0 && face + 0.01 < rate * qty;
+    })
+  ) {
+    return true;
+  }
   // Estimate-linked invoice — common path for progress draws.
   if (job.estimateLines?.length && String(job.invoiceNo || "").trim()) return true;
   if (parseAmount(job.contractAmount) > 0 && String(job.invoiceNo || "").trim()) return true;

@@ -389,8 +389,12 @@ export function useDoSend() {
     };
 
     if (wait) return runLocalSend();
-    // Fire-and-forget so the confirm sheet can close immediately.
-    const p = runLocalSend();
+    // Defer PDF/network one tick so Approve can close/paint before main-thread work.
+    const p = new Promise((resolve, reject) => {
+      setTimeout(() => {
+        runLocalSend().then(resolve, reject);
+      }, 0);
+    });
     p.catch(() => {});
     return { ok: true, sending: true, pending: true, promise: p };
   };
@@ -3742,6 +3746,8 @@ export function PaymentLinkSheet({ job, onClose }) {
   const [paySendBusy, setPaySendBusy] = useState(false);
   const [paySendErr, setPaySendErr] = useState("");
   const deadline = useRef(0);
+  const payPdfB64Ref = useRef("");
+  const payPdfFilenameRef = useRef("");
   const doSend = useDoSend();
 
   useEffect(() => {
@@ -3753,6 +3759,8 @@ export function PaymentLinkSheet({ job, onClose }) {
     setComposeChannel(null);
     setPayConfirm(null);
     setPaySendErr("");
+    payPdfB64Ref.current = "";
+    payPdfFilenameRef.current = "";
   }, [job.id, job.invoiceNo, job.openBalance, job.paid, job.amount, job.email]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The matching command (by idempotencyKey) as the store re-polls it.
@@ -3833,9 +3841,15 @@ export function PaymentLinkSheet({ job, onClose }) {
       "deterministic",
       key
     );
-    // Prewarm client PDF path (no download) so View Local is ready.
+    // Prewarm client PDF and cache b64 so Approve & send does not rebuild.
     if (canGenerateLocalDoc(job, "invoice") && api.generateLocalDoc) {
-      api.generateLocalDoc(job, "invoice", { download: false }).catch(() => {});
+      api
+        .generateLocalDoc(job, "invoice", { download: false })
+        .then((res) => {
+          if (res?.pdfB64) payPdfB64Ref.current = String(res.pdfB64);
+          if (res?.filename) payPdfFilenameRef.current = String(res.filename);
+        })
+        .catch(() => {});
     } else {
       enqueue(
         "fetch_pdf",
@@ -3876,7 +3890,7 @@ export function PaymentLinkSheet({ job, onClose }) {
           setPaySendBusy(true);
           setPaySendErr("");
           beginPromptWorkPause();
-          // Kick send immediately; confirm sheet shows Approved ~1s then closes.
+          // Kick only — doSend returns early with sending:true; PDF/network deferred.
           const result = await doSend(job, "invoice", {
             includePaymentLink: true,
             email: model.email,
@@ -3886,9 +3900,11 @@ export function PaymentLinkSheet({ job, onClose }) {
             payUrl: url,
             emailPolicy: model.emailPolicy,
             attachmentRows: model.attachmentRows,
+            pdfB64: payPdfB64Ref.current || undefined,
+            filename: payPdfFilenameRef.current || undefined,
           });
           if (result?.ok) {
-            await afterSendApprovedClose({ ok: true, onClose });
+            void afterSendApprovedClose({ ok: true, onClose });
             return;
           }
           setPaySendBusy(false);
@@ -3989,9 +4005,14 @@ export function PaymentLinkSheet({ job, onClose }) {
       )}
 
       {phase === "working" && (
-        <div className="border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-500 flex items-center gap-2.5">
-          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
-          Creating the Sola payment link…
+        <div className="space-y-2">
+          <div className="border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-500 flex items-center gap-2.5">
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+            Creating the payment link in the background…
+          </div>
+          <button type="button" className="btn-ghost w-full !py-2 text-sm" onClick={onClose}>
+            Close — keep working
+          </button>
         </div>
       )}
 
@@ -4145,7 +4166,7 @@ export function DocSheet({ job, kind, onClose, onEdit, onConvert, onSync }) {
           setSendBusy(true);
           setSendErr("");
           beginPromptWorkPause();
-          // Kick send immediately; confirm sheet shows Approved ~1s then closes.
+          // Kick only — doSend returns early with sending:true; close immediately.
           const result = await doSend(job, kind, {
             docSource: model.docSource,
             includePaymentLink: model.withPay,
@@ -4156,7 +4177,7 @@ export function DocSheet({ job, kind, onClose, onEdit, onConvert, onSync }) {
             attachmentRows: model.attachmentRows,
           });
           if (result?.ok) {
-            await afterSendApprovedClose({ ok: true, onClose });
+            void afterSendApprovedClose({ ok: true, onClose });
             return;
           }
           // Stay open in pending/not-sent state with a loud error.
@@ -4428,7 +4449,7 @@ export function QuickSendSheet({ job, onClose, onEdit }) {
           setSendBusy(true);
           setSendErr("");
           beginPromptWorkPause();
-          // Kick send immediately; confirm sheet shows Approved ~1s then closes.
+          // Kick only — doSend returns early with sending:true; close immediately.
           const result = await doSend(job, "invoice", {
             docSource: model.docSource,
             includePaymentLink: model.withPay,
@@ -4439,7 +4460,7 @@ export function QuickSendSheet({ job, onClose, onEdit }) {
             attachmentRows: model.attachmentRows,
           });
           if (result?.ok) {
-            await afterSendApprovedClose({ ok: true, onClose });
+            void afterSendApprovedClose({ ok: true, onClose });
             return;
           }
           setSendBusy(false);

@@ -1865,7 +1865,7 @@ export default function DocBuilderSheet({
     }
   };
 
-  const printPdfOnly = async () => {
+  const printPdfOnly = () => {
     flushAllLineRowFields();
     const valid = validate(false);
     if (!valid) return;
@@ -1882,9 +1882,10 @@ export default function DocBuilderSheet({
       discountValue: discountValueRef.current,
     });
     Object.assign(jobPatch, coTagsFromJob(activeJob));
-      if (kind === "invoice") jobPatch.invoiceProgressBilling = !!progressOn;
-    await downloadLocalPdf(buildPdfJob(activeJob, jobPatch));
+    if (kind === "invoice") jobPatch.invoiceProgressBilling = !!progressOn;
+    // Don't hold the builder UI on PDF assembly — toast and download in background.
     showToast("Opening " + (kind === "estimate" ? "estimate" : "invoice") + " PDF");
+    void downloadLocalPdf(buildPdfJob(activeJob, jobPatch));
   };
 
   /**
@@ -2242,21 +2243,40 @@ export default function DocBuilderSheet({
         };
         // Books sync still goes to QuickBooks when enabled — email already went LE Pro local.
         // Keep payload.send=true as "customer was emailed" intent; host must NOT QBO-email.
+        // Fire-and-forget — never await before yielding paint (was freezing UI ~30s on PDF).
         if (qboOn && commands.length) {
-          for (let i = 0; i < commands.length; i++) {
-            const cmd = commands[i];
-            const payload = {
-              ...cmd.payload,
-              email: emailTo || cmd.payload.email,
-              send: true,
-              attachments: i === 0 ? attsForQbo : [],
-            };
-            await enqueue(cmd.type, jobId, payload, "judgment", cmd.idk);
-          }
+          void Promise.all(
+            commands.map((cmd, i) =>
+              enqueue(
+                cmd.type,
+                jobId,
+                {
+                  ...cmd.payload,
+                  email: emailTo || cmd.payload.email,
+                  send: true,
+                  attachments: i === 0 ? attsForQbo : [],
+                },
+                "judgment",
+                cmd.idk
+              )
+            )
+          ).catch(() => {});
         }
-        runLocalBg().catch(() => {
-          showToast("Send hit a snag — open the invoice and try again");
-        });
+        // Yield paint (2 rAF + tick) so navigation is snappy before main-thread PDF work.
+        const kickLocalBg = () => {
+          runLocalBg().catch(() => {
+            showToast("Send hit a snag — open the invoice and try again");
+          });
+        };
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              setTimeout(kickLocalBg, 0);
+            });
+          });
+        } else {
+          setTimeout(kickLocalBg, 0);
+        }
         return;
       } else {
         for (let i = 0; i < commands.length; i++) {

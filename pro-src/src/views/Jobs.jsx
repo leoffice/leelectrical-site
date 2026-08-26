@@ -1079,7 +1079,7 @@ export default function Jobs({
       } catch {}
       openCustomer(custKey);
     }
-    showToast("Importing " + name + "…");
+    showToast("Importing " + name + " in the background…");
     await enqueue(
       "import_customer",
       "import-" + key,
@@ -1087,10 +1087,17 @@ export default function Jobs({
       "deterministic",
       idk
     );
+    // Navigate already happened — never block up to 120s on the import wait.
     const testMode = typeof import.meta !== "undefined" && import.meta.env && import.meta.env.MODE === "test";
-    const wait = await waitForCommandDone(api, idk, { maxMs: testMode ? 80 : 120000, intervalMs: testMode ? 15 : 2000 });
-    await refreshJobs?.(true);
-    if (!wait.ok && !wait.timeout) showToast(String(wait.cmd?.error || "Import failed"));
+    void (async () => {
+      const wait = await waitForCommandDone(api, idk, {
+        maxMs: testMode ? 80 : 120000,
+        intervalMs: testMode ? 15 : 2000,
+      });
+      await refreshJobs?.(true);
+      if (!wait.ok && !wait.timeout) showToast(String(wait.cmd?.error || "Import failed"));
+      else if (wait.ok) showToast(name + " imported");
+    })();
   };
 
   return (

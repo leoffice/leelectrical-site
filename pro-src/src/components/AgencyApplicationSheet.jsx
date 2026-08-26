@@ -30,7 +30,7 @@ import { openPdfBlob, downloadPdfBlob } from "../lib/pdfOpen.js";
  * @param {(patch: object) => void} props.onSave — receives paperwork.coned.application patch piece
  */
 export default function AgencyApplicationSheet({ job, agencyId = "coned-form-a", onClose, onSave }) {
-  const { api, enqueue } = useStore();
+  const { api, enqueue, showToast } = useStore();
   const agency = useMemo(() => getAgency(agencyId) || conedAgency(), [agencyId]);
   const existing = job?.paperwork?.coned?.application;
   const [draft, setDraft] = useState(() => seedConedApplication(job, existing));
@@ -182,60 +182,44 @@ export default function AgencyApplicationSheet({ job, agencyId = "coned-form-a",
       return;
     }
     setBusy(true);
+    setOkMsg("Finishing application in the background…");
+    // Close immediately — PDF + emails + Drive must not hold the sheet (Levi 2026-08-26).
+    const answersSnap = { ...answers, emailCustomerCopy };
+    const destSnap = destEmail;
+    const optIn = emailCustomerCopy;
     try {
-      // Drive ALWAYS + tab ALWAYS + customer email only if they opted in.
-      const result = await completeConedApplicationDestinations({
-        agency,
-        answers: { ...answers, emailCustomerCopy },
-        job,
-        api,
-        onSave,
-        enqueue,
-        destEmailOverride: destEmail,
-        emailCustomerCopy,
-      });
-      setDraft(result.submitted);
-
-      const d = result.destinations || {};
-      const parts = [];
-      if (d.customerEmail?.ok) parts.push("customer emailed");
-      else if (d.customerEmail?.skipped && d.customerEmail?.reason === "customer_opted_out")
-        parts.push("customer email skipped (opted out)");
-      else if (d.customerEmail?.skipped) parts.push("customer email skipped");
-      else if (d.customerEmail?.error) parts.push("customer email issue");
-      if (d.officeEmail?.ok) parts.push("office copy sent");
-      if (d.jobTab?.ok) parts.push("saved on Con Edison Application tab");
-      if (d.drive?.queued || d.drive?.ok) parts.push("saved to Drive (Con Edison Applications)");
-      else if (d.drive?.error) parts.push("Drive failed: " + String(d.drive.error).slice(0, 100));
-
-      // Drive is CRITICAL — do not report full success if dedicated folder save failed.
-      if (result.driveCriticalFailed || (!d.drive?.ok && !d.drive?.queued)) {
-        setOkMsg(
-          `Saved on the job${d.jobTab?.ok ? " tab" : ""}, but Drive folder save failed — do not treat as complete.`
-        );
-        setErr(
-          d.drive?.error ||
-            "Drive save to BLZ Electric Inc/Con Edison Applications failed — check host credentials / folder access."
-        );
-      } else if (d.jobTab?.ok || d.officeEmail?.ok) {
-        setOkMsg(
-          `Application complete — ${result.filename}. ${parts.filter(Boolean).join(" · ") || "Saved."}`
-        );
-        setErr("");
-      } else {
-        setOkMsg("Application saved. Delivery had a problem — check the details below.");
-        const errs = [
-          !d.customerEmail?.ok && !d.customerEmail?.skipped ? d.customerEmail?.error : "",
-          !d.officeEmail?.ok ? d.officeEmail?.error : "",
-          !d.jobTab?.ok ? d.jobTab?.error : "",
-        ].filter(Boolean);
-        if (errs.length) setErr(errs[0]);
-      }
-    } catch (ex) {
-      setErr(ex?.message || "Submit failed");
-    } finally {
-      setBusy(false);
+      onClose?.();
+    } catch {
+      /* keep running destinations */
     }
+    void (async () => {
+      try {
+        const result = await completeConedApplicationDestinations({
+          agency,
+          answers: answersSnap,
+          job,
+          api,
+          onSave,
+          enqueue,
+          destEmailOverride: destSnap,
+          emailCustomerCopy: optIn,
+        });
+        const d = result.destinations || {};
+        if (result.driveCriticalFailed || (!d.drive?.ok && !d.drive?.queued)) {
+          showToast?.(
+            "Application saved on the job, but Drive folder save failed — check host credentials"
+          );
+        } else {
+          showToast?.(
+            `Application complete — ${result.filename || "saved"}` +
+              (d.customerEmail?.ok ? " · customer emailed" : "") +
+              (d.officeEmail?.ok ? " · office copy sent" : "")
+          );
+        }
+      } catch (ex) {
+        showToast?.(String(ex?.message || "Application submit failed"));
+      }
+    })();
   };
 
   const progressLabel = reviewMode

@@ -40,10 +40,35 @@ export function contractTotalFromEstimate(estimateLines) {
   return linesTotal(estimateLines || []);
 }
 
+/**
+ * Implied full contract from invoice lines when amount is a partial draw of rate×qty
+ * (e.g. qty 1 · rate $12,000 · amount $6,000 = 50% deposit without progress flags).
+ * Prefer explicit line.amount when it is less than rate×qty — lineAmount() otherwise
+ * multiplies rate×qty and hides the deposit.
+ */
+export function impliedContractFromInvoiceLines(lines) {
+  let full = 0;
+  let billed = 0;
+  for (const ln of lines || []) {
+    const rate = lineUnitPrice(ln);
+    const qty = parseAmount(ln?.qty) || 1;
+    const rateFace = rate > 0 ? Math.round(rate * qty * 100) / 100 : 0;
+    const explicit = parseAmount(ln?.amount);
+    const partial =
+      rateFace > 0.01 && explicit > 0 && explicit + 0.01 < rateFace;
+    const amt = partial ? explicit : lineAmount(ln);
+    billed += amt;
+    full += partial ? rateFace : amt;
+  }
+  return full > billed + 0.01 ? Math.round(full * 100) / 100 : 0;
+}
+
 export function contractTotalForJob(job) {
   const fromEstimate = contractTotalFromEstimate(job.estimateLines);
   if (fromEstimate > 0) return fromEstimate;
-  return parseAmount(job.contractAmount) || 0;
+  const stored = parseAmount(job.contractAmount) || 0;
+  if (stored > 0) return stored;
+  return impliedContractFromInvoiceLines(job?.invoiceLines) || 0;
 }
 
 export function progressPctFromLines(lines, contractTotal) {

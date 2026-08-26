@@ -92,8 +92,24 @@ function Page() {
     ops.push(`${color[0]} ${color[1]} ${color[2]} rg`);
     ops.push(`BT /${font} ${size} Tf 1 0 0 1 ${r2(tx)} ${r2(PAGE_H - baselineY)} Tm (${esc(str)}) Tj ET`);
   };
+  /** Rotated stamp text (radians, PDF user space). */
+  const textRotated = (x, baselineY, str, radians, { size = 10, bold = false, color = BLACK } = {}) => {
+    const font = bold ? "F2" : "F1";
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const w = textWidth(str, size, bold);
+    const pdfY = PAGE_H - baselineY;
+    // Anchor at center of the string.
+    const ox = x - (w / 2) * cos;
+    const oy = pdfY - (w / 2) * sin;
+    ops.push(`${color[0]} ${color[1]} ${color[2]} rg`);
+    ops.push(
+      `BT /${font} ${size} Tf ${r2(cos)} ${r2(sin)} ${r2(-sin)} ${r2(cos)} ${r2(ox)} ${r2(oy)} Tm (${esc(str)}) Tj ET`
+    );
+  };
   return {
     text,
+    textRotated,
     fillRect(x, topY, w, h, color) {
       ops.push(`${color[0]} ${color[1]} ${color[2]} rg ${r2(x)} ${r2(PAGE_H - topY - h)} ${r2(w)} ${r2(h)} re f`);
     },
@@ -511,8 +527,20 @@ export function buildQbDocPdf(data) {
   ty += 13.5;
   const bigLabel = data.totalLabel || (isEstimate ? "TOTAL" : "BALANCE DUE");
   const bigAmount = payment ? total - payment : total;
+  const balanceGray = !!data.paidStampGrayBalance && bigAmount <= 0.009;
   pg.text(298.96, ty, bigLabel, { size: 10.07, color: GRAY });
-  pg.text(572.6, ty, "$" + qbMoney(bigAmount), { size: 14.09, bold: true, color: BLACK, align: "right" });
+  pg.text(572.6, ty, "$" + qbMoney(bigAmount), {
+    size: 14.09,
+    bold: true,
+    color: balanceGray ? GRAY : BLACK,
+    align: "right",
+  });
+
+  // Diagonal paid stamp (deposit vs full) — Levi 2026-08-26.
+  const stamp = String(data.paidStamp || "").trim();
+  if (stamp && !isEstimate) {
+    pg.textRotated(340, 390, stamp, -0.55, { size: 20, bold: true, color: GREEN });
+  }
 
   if (closingMsg && closingMsg.length) {
     // Below BOTH the left payment instructions and the right totals block.

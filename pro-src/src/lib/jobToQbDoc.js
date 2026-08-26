@@ -1,7 +1,13 @@
 // Map LE Pro job records → le-invoice-suite qb-pdf / email-template data shape.
 import { parseAmount, todayStr } from "./format.js";
 import { lineAmount, linesTotal } from "./qboDoc.js";
-import { amountPaid, invoiceTotal, openBalance } from "./customers.js";
+import {
+  amountPaid,
+  invoiceTotal,
+  isDepositDrawSettled,
+  isJobFullyPaid,
+  openBalance,
+} from "./customers.js";
 import { effectiveServiceAddress } from "./customerSync.js";
 import { fmtInvoiceDate } from "./invoicePdf.js";
 import { changeOrderPrintDocNumber, isChangeOrderJob } from "./changeOrder.js";
@@ -275,6 +281,15 @@ export function mapJobToQbDocData(job, kind = "invoice") {
     payment: paid > 0 ? paid : undefined,
     amountDue: isInvoice ? balanceDue : total,
     balanceDue: isInvoice ? balanceDue : undefined,
+    // Paid stamp: deposit draws say DEPOSIT PAID IN FULL (Levi 2026-08-26).
+    paidStamp: isInvoice
+      ? isDepositDrawSettled(job)
+        ? "DEPOSIT PAID IN FULL"
+        : isJobFullyPaid(job) || (paid > 0 && balanceDue <= 0.01)
+          ? "PAID IN FULL"
+          : ""
+      : "",
+    paidStampGrayBalance: isInvoice && isDepositDrawSettled(job),
     // Payment options first, blank line, then thank-you / sincerely (same gray font).
     messageLines: isInvoice
       ? [...invoicePaymentLines(), "", ...invoiceClosingLines()]
