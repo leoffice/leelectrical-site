@@ -42,7 +42,7 @@ export function PolishButton({
   };
 
   const apply = (key) => {
-    // Professional / Invoice-ready: offer clarifying questions when useful (Codex UX).
+    // Professional / Invoice-ready: offer clarifying questions when useful.
     if (QUESTIONNAIRE_STYLES.has(key)) {
       const qs = polishClarifyingQuestions(value, context);
       if (qs.length > 0) {
