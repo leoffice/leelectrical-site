@@ -1,4 +1,4 @@
-// Polish clarifying questionnaire — optional facts before Professional / Invoice-ready rewrite.
+// Polish clarifying questionnaire — Codex design (2026-08-28).
 // Optional facts after Professional / Invoice-ready polish; skip OK.
 import React, { useMemo, useState } from "react";
 import Sheet, { Fld } from "./Sheet.jsx";

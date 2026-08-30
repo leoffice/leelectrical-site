@@ -331,11 +331,11 @@ function renderSheet() {
       <div class="grid two">
         <div class="field">
           <label>Front photo</label>
-          <input type="file" id="front" accept="image/*" capture="environment" />
+          <input type="file" id="front" accept="image/*" />
         </div>
         <div class="field">
           <label>Back photo</label>
-          <input type="file" id="back" accept="image/*" capture="environment" />
+          <input type="file" id="back" accept="image/*" />
         </div>
       </div>
     `)
@@ -433,7 +433,7 @@ function renderSheet() {
         <div class="field"><label>State</label><input id="st" value="${esc(s.state)}" maxlength="2" /></div>
       </div>
       <div class="field"><label>VIN</label><input id="vin" value="${esc(s.vin)}" placeholder="17 characters" /></div>
-      <div class="field"><label>Registration photo</label><input type="file" id="regPhoto" accept="image/*" capture="environment" /></div>
+      <div class="field"><label>Registration photo</label><input type="file" id="regPhoto" accept="image/*" /></div>
       <div class="field"><label>Or paste registration text</label><textarea id="regText" rows="4">${esc(s.text)}</textarea></div>
       <div id="regPrev"></div>
     `)

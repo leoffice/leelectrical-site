@@ -1,6 +1,7 @@
 {
   "app": "dmv-command-center",
-  "version": "dmv-v1-soft",
-  "builtAt": "2026-08-25T23:31:50.025Z",
-  "softLaunch": true
+  "version": "dmv-v2-soft",
+  "builtAt": "2026-08-30T05:09:54.854Z",
+  "softLaunch": true,
+  "note": "soft launch \u2014 file picker (Photos/Files) not camera-only"
 }

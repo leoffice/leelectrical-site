@@ -5,7 +5,7 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "dmv-db"
-database_id = "local-dmv-db"
+database_id = "59ec29b6-bc90-4a23-9c1d-20ada3db7a32"
 migrations_dir = "migrations"
 
 [vars]
