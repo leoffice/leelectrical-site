@@ -2279,48 +2279,8 @@ export default function DocBuilderSheet({
         }
         return;
       } else {
-        for (let i = 0; i < commands.length; i++) {
-          const cmd = commands[i];
-          const payload = {
-            ...cmd.payload,
-            email: emailTo || cmd.payload.email,
-            message: customMsg || undefined,
-            includePaymentLink: send ? withPay : undefined,
-            attachments: i === 0 ? (send ? attsForEmail : attsForQbo) : [],
-            includeAttachmentsInEmail: send ? attsForEmail.length > 0 : undefined,
-          };
-          await enqueue(cmd.type, jobId, payload, "judgment", cmd.idk);
-        }
-
-        for (const att of attsForQbo) {
-          const attachType = kind === "estimate" ? "attach_to_estimate" : "attach_to_invoice";
-          await enqueue(
-            attachType,
-            jobId,
-            {
-              estimateNo: activeJob.estimateNo || "",
-              invoiceNo: activeJob.invoiceNo || "",
-              name: att.name,
-              url: att.url || "",
-              pendingDoc: true,
-              attachToEmail: att.attachToEmail !== false,
-            },
-            "deterministic",
-            "att:" + kind + ":" + jobId + ":" + att.name + ":" + Date.now()
-          );
-        }
-
-        // Levi 2026-08-21 RED LINE: never queue QuickBooks email after create.
-        if (send && emailTo) {
-          showToast(
-            "Saved to QuickBooks — send the " +
-              (kind === "estimate" ? "estimate" : "invoice") +
-              " from LE Pro (local PDF), not through QuickBooks"
-          );
-        }
-
-        await downloadLocalPdf(buildPdfJob(activeJob, jobPatch));
-
+        // QBO / non-local path — same close-first pattern as local email (snappy review 2026-08-28).
+        // Do not await enqueue loops or PDF while the builder stays open and disabled.
         const recurNote =
           showRecurring && recurring.enabled ? " + recurring schedule in QuickBooks" : "";
         const attNote =
@@ -2329,11 +2289,86 @@ export default function DocBuilderSheet({
               ? " · " + attsForEmail.length + " file(s) in email"
               : " · files on job only (not emailed)"
             : "";
-        showToast(
-          send
-            ? "Sending to QuickBooks and emailing " + emailTo + recurNote + attNote + "…"
-            : "Sending " + (kind === "estimate" ? "estimate" : "invoice") + " to QuickBooks" + recurNote + "…"
-        );
+        // Levi 2026-08-21 RED LINE: never queue QuickBooks email after create.
+        if (send && emailTo) {
+          showToast(
+            "Saved to QuickBooks — send the " +
+              (kind === "estimate" ? "estimate" : "invoice") +
+              " from LE Pro (local PDF), not through QuickBooks" +
+              recurNote +
+              attNote
+          );
+        } else {
+          showToast(
+            "Sending " +
+              (kind === "estimate" ? "estimate" : "invoice") +
+              " to QuickBooks" +
+              recurNote +
+              "…"
+          );
+        }
+        resumeFollowUpPrompts();
+        onDone && onDone({ ...activeJob, ...jobPatch });
+        if (opts.close !== false) {
+          setEmailSheet(false);
+          onClose();
+        }
+        setSaving(false);
+
+        const runQboBg = async () => {
+          await Promise.allSettled(
+            commands.map((cmd, i) => {
+              const payload = {
+                ...cmd.payload,
+                email: emailTo || cmd.payload.email,
+                message: customMsg || undefined,
+                includePaymentLink: send ? withPay : undefined,
+                attachments: i === 0 ? (send ? attsForEmail : attsForQbo) : [],
+                includeAttachmentsInEmail: send ? attsForEmail.length > 0 : undefined,
+              };
+              return enqueue(cmd.type, jobId, payload, "judgment", cmd.idk);
+            })
+          );
+          await Promise.allSettled(
+            attsForQbo.map((att) => {
+              const attachType = kind === "estimate" ? "attach_to_estimate" : "attach_to_invoice";
+              return enqueue(
+                attachType,
+                jobId,
+                {
+                  estimateNo: activeJob.estimateNo || "",
+                  invoiceNo: activeJob.invoiceNo || "",
+                  name: att.name,
+                  url: att.url || "",
+                  pendingDoc: true,
+                  attachToEmail: att.attachToEmail !== false,
+                },
+                "deterministic",
+                "att:" + kind + ":" + jobId + ":" + att.name + ":" + Date.now()
+              );
+            })
+          );
+          try {
+            await downloadLocalPdf(buildPdfJob(activeJob, jobPatch));
+          } catch {
+            /* toast already shown for send intent; PDF is best-effort after close */
+          }
+        };
+        const kickQboBg = () => {
+          runQboBg().catch(() => {
+            showToast("QuickBooks sync hit a snag — open the document and try again");
+          });
+        };
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              setTimeout(kickQboBg, 0);
+            });
+          });
+        } else {
+          setTimeout(kickQboBg, 0);
+        }
+        return;
       }
       resumeFollowUpPrompts();
       onDone && onDone({ ...activeJob, ...jobPatch });
