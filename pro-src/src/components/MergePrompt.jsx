@@ -300,20 +300,27 @@ export default function MergePrompt() {
     persistDismissed(api);
   };
 
-  const combine = async () => {
+  const combine = () => {
     if (busy) return;
     setBusy(true);
     const all = [...sug.a.jobs, ...sug.b.jobs];
     const grp = all.map((j) => j.clientGroup).find(Boolean) || "grp" + Date.now();
-    for (const j of all) await patchAndSave(j.id, { clientGroup: grp });
     rememberPair();
+    // SNAPPY: dismiss UI first; patchAndSave applies locally before network.
+    showToast("Jobs grouped under one client");
     setBusy(false);
     setMode("prompt");
     setTick((t) => t + 1);
-    showToast("Jobs grouped under one client");
+    void Promise.all(
+      all.map((j) =>
+        patchAndSave(j.id, { clientGroup: grp }).catch(() => {
+          /* toast already shown */
+        })
+      )
+    );
   };
 
-  const linkSubCompany = async () => {
+  const linkSubCompany = () => {
     if (busy) return;
     setBusy(true);
     const leftProfile = customerProfileFromJobs(sug.a.jobs, sug.a.name);
@@ -326,17 +333,22 @@ export default function MergePrompt() {
       qboCustomerId: parentProfile.qboCustomerId,
     });
 
-    for (const j of subJobs) {
-      await patchAndSave(j.id, parentPatch);
-      const updated = { ...j, ...parentPatch };
-      enqueueCustomerQboSync(enqueue, j.id, updated, updated.qboCustomerId);
-    }
-
     rememberPair();
+    showToast("Sub company linked — syncing to QuickBooks…");
     setBusy(false);
     setMode("prompt");
     setTick((t) => t + 1);
-    showToast("Sub company linked — syncing to QuickBooks…");
+    void Promise.all(
+      subJobs.map(async (j) => {
+        try {
+          await patchAndSave(j.id, parentPatch);
+          const updated = { ...j, ...parentPatch };
+          enqueueCustomerQboSync(enqueue, j.id, updated, updated.qboCustomerId);
+        } catch {
+          /* keep going */
+        }
+      })
+    );
   };
 
   const askLater = () => {
