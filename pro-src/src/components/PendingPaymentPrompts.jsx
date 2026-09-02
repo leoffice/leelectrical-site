@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,10 +25,11 @@ import {
   collectPending,
   isOpenPaymentNotice,
 } from "../lib/pendingPaymentsCollect.js";
-import { rankJobsForPayment } from "../lib/paymentJobRank.js";
+import { rankJobsForPayment, rankJobsForPaymentAsync } from "../lib/paymentJobRank.js";
 import { nameQueryMatches } from "../lib/nameAliases.js";
 import { normalizeCustomer, isVoidCustomerName } from "../lib/customers.js";
 import { lockBodyScroll } from "../lib/scrollLock.js";
+import { registerSheet } from "../lib/sheetRegistry.js";
 import { hapticTap } from "../lib/tapFeedback.js";
 import PaymentImageZoom from "./PaymentImageZoom.jsx";
 import DismissSnoozePanel from "./DismissSnoozePanel.jsx";
@@ -65,7 +67,7 @@ function clearNoticeFromAllJobs(jobs, item, patchJob) {
 }
 
 export default function PendingPaymentPrompts() {
-  const { jobs, loading } = useStoreData();
+  const { jobs } = useStoreData();
   // saveAll (not syncNow): approve must persist payments + queue QuickBooks record.
   const {
     patchJob,
@@ -194,16 +196,15 @@ export default function PendingPaymentPrompts() {
   }, [jobs, systemItems, closedKeys, noticeKey]);
 
   useEffect(() => {
-    // Don't pick a NEW notice while jobs are still loading — but never freeze /
-    // unmount an already-open card when a long refresh flips loading (Levi
-    // 2026-09-01: popups stick / unresponsive when loading >1 min).
-    if (loading && !current) return;
+    // Show the notice as soon as it exists — even while jobs are still loading
+    // in the background (Levi: swipe must work the moment "Where does it go?"
+    // appears). Matches fill in as the board arrives; do not wait on loading.
     if (current) {
       // Keep current if still in queue
       if (queue.some((q) => q.id === current.id)) return;
     }
     setCurrent(queue[0] || null);
-  }, [queue, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [queue]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Prefill fields when the card opens.
   useEffect(() => {
@@ -567,6 +568,8 @@ export default function PendingPaymentPrompts() {
 
   const [asyncCandidates, setAsyncCandidates] = useState([]);
   const [rankBusy, setRankBusy] = useState(false);
+  // Deferred jobs snapshot: mid-swipe board refresh must not restart a full scan.
+  const deferredJobs = useDeferredValue(jobs);
   useEffect(() => {
     if (syncCandidates !== null) {
       setAsyncCandidates(syncCandidates);
@@ -579,40 +582,79 @@ export default function PendingPaymentPrompts() {
       return undefined;
     }
     let cancelled = false;
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    // Rank busy only dims the list — card chrome / Ignore / swipe stay live.
     setRankBusy(true);
-    const run = () => {
-      if (cancelled) return;
-      const ranked = rankJobsForPayment(jobs, {
-        amount: dAmt || current.amount,
-        memo: dMemo || current.memo,
-        fromName: current.fromName || current.payer,
-        query: dPickQuery,
-      });
+    const opts = {
+      amount: dAmt || current.amount,
+      memo: dMemo || current.memo,
+      fromName: current.fromName || current.payer,
+      query: dPickQuery,
+    };
+    const pin = (ranked) => {
       const pinnedId = String(pickJobId || current.jobId || "").trim();
       if (pinnedId && !ranked.some((x) => String(x.job.id) === pinnedId)) {
-        const pinned = (jobs || []).find((j) => String(j.id) === pinnedId);
-        if (pinned) ranked.unshift({ job: pinned, score: 0 });
+        const pinned = (deferredJobs || []).find((j) => String(j.id) === pinnedId);
+        if (pinned) return [{ job: pinned, score: 0 }, ...ranked];
       }
-      if (cancelled) return;
-      startTransition(() => {
-        setAsyncCandidates(ranked);
-        setRankBusy(false);
-      });
+      return ranked;
     };
-    // Yield to paint / scroll first — payment card must stay swipeable.
+    const start = () => {
+      if (cancelled) return;
+      void (async () => {
+        let ranked = [];
+        try {
+          ranked = await rankJobsForPaymentAsync(deferredJobs, opts, 12, {
+            chunkSize: 180,
+            signal: ac?.signal,
+            onPartial: (partial) => {
+              if (cancelled) return;
+              startTransition(() => setAsyncCandidates(pin(partial)));
+            },
+          });
+        } catch {
+          if (cancelled) return;
+          ranked = rankJobsForPayment(deferredJobs, opts);
+        }
+        if (cancelled) return;
+        ranked = pin(ranked);
+        startTransition(() => {
+          setAsyncCandidates(ranked);
+          setRankBusy(false);
+        });
+      })();
+    };
+    // Two frames so the card paints + touch handlers attach before ranking work.
     let idleId = 0;
     let t = 0;
-    if (typeof requestIdleCallback === "function") {
-      idleId = requestIdleCallback(run, { timeout: 450 });
+    let raf = 0;
+    if (typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => {
+          if (typeof requestIdleCallback === "function") {
+            idleId = requestIdleCallback(start, { timeout: 1200 });
+          } else {
+            t = setTimeout(start, 48);
+          }
+        });
+      });
+    } else if (typeof requestIdleCallback === "function") {
+      idleId = requestIdleCallback(start, { timeout: 1200 });
     } else {
-      t = setTimeout(run, 32);
+      t = setTimeout(start, 48);
     }
     return () => {
       cancelled = true;
+      try {
+        ac?.abort();
+      } catch {
+        /* ignore */
+      }
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
       if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
       if (t) clearTimeout(t);
     };
-  }, [syncCandidates, jobs, current, dAmt, dMemo, dPickQuery, pickJobId]);
+  }, [syncCandidates, deferredJobs, current, dAmt, dMemo, dPickQuery, pickJobId]);
 
   const matchCandidates = syncCandidates !== null ? syncCandidates : asyncCandidates;
 
@@ -755,6 +797,13 @@ export default function PendingPaymentPrompts() {
     return lockBodyScroll();
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Register as an open sheet *before paint* so jobs apply goes through
+  // startTransition (anySheetOpen) instead of freezing this card mid-swipe.
+  useLayoutEffect(() => {
+    if (IS_TEST || !current) return undefined;
+    return registerSheet();
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (IS_TEST || !current) return null;
 
   const job = current.job;
@@ -803,13 +852,20 @@ export default function PendingPaymentPrompts() {
     <div
       className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/40 p-3"
       data-testid="pending-payment-prompt"
+      data-sheet="pending-payment"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div
         className="w-full max-w-md max-h-[92vh] overflow-y-auto overscroll-contain rounded-2xl bg-white shadow-xl border border-slate-200"
-        style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-y" }}
+        style={{
+          WebkitOverflowScrolling: "touch",
+          touchAction: "pan-y",
+          // Keep scroll handlers on their own compositor layer while the board
+          // ranks / refreshes underneath.
+          willChange: "scroll-position",
+        }}
       >
         <div className="px-4 pt-4 pb-2 border-b border-slate-100">
           <button
@@ -1064,7 +1120,7 @@ export default function PendingPaymentPrompts() {
                 onFocus={() => {
                   // Focus alone does not expand if already locked — type to change.
                 }}
-                disabled={busy}
+                // Keep search tappable while rank/autofill runs (Levi 2026-09-02 swipe).
                 data-testid="pending-payment-job-search"
                 autoComplete="off"
               />

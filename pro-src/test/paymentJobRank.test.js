@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { scoreJobForPayment, rankJobsForPayment } from "../src/lib/paymentJobRank.js";
+import {
+  scoreJobForPayment,
+  rankJobsForPayment,
+  rankJobsForPaymentAsync,
+} from "../src/lib/paymentJobRank.js";
 
 describe("paymentJobRank", () => {
   const sternbergPaid = {
@@ -48,5 +52,33 @@ describe("paymentJobRank", () => {
       fromName: "Yosef Sternberg",
     });
     expect(score).toBeGreaterThan(scoreJobForPayment(otherOpen, { amount: 4100, fromName: "Yosef Sternberg" }));
+  });
+
+  it("async chunked rank yields partials and matches sync top result", async () => {
+    const many = Array.from({ length: 250 }, (_, i) => ({
+      id: "j" + i,
+      customer: i === 77 ? "Yossi Sternberg" : "Customer " + i,
+      invoiceNo: String(1000 + i),
+      openBalance: i === 77 ? 4100 : 50,
+      paid: false,
+    }));
+    const partials = [];
+    const ranked = await rankJobsForPaymentAsync(
+      many,
+      { query: "Yosef Sternberg", amount: 4100, fromName: "Yosef Sternberg" },
+      12,
+      {
+        chunkSize: 50,
+        onPartial: (p) => partials.push(p),
+      }
+    );
+    expect(partials.length).toBeGreaterThan(0);
+    expect(ranked[0].job.customer).toMatch(/Sternberg/i);
+    const sync = rankJobsForPayment(many, {
+      query: "Yosef Sternberg",
+      amount: 4100,
+      fromName: "Yosef Sternberg",
+    });
+    expect(ranked[0].job.id).toBe(sync[0].job.id);
   });
 });

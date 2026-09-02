@@ -121,10 +121,78 @@ export function scoreJobForPayment(job, { amount, memo, fromName, query } = {}) 
   return score;
 }
 
+function sortRanked(scored) {
+  return scored.sort(
+    (a, b) => b.score - a.score || parseAmount(a.job.openBalance) - parseAmount(b.job.openBalance)
+  );
+}
+
+/** Cheap gate before full score — skip closed shells with no name hint. */
+function maybePaymentCandidate(job, { query, fromName } = {}) {
+  if (!job) return false;
+  const open = parseAmount(job.openBalance);
+  const paid = job.paid === true || (job.status?.Paid && job.status.Paid.s === "done");
+  const inv = String(job.invoiceNo || "").trim();
+  const q = String(query || "").trim();
+  const from = String(fromName || "").trim();
+  if (q || from) return true; // name search — keep; scoreJob filters
+  if (paid && open <= 0.01) return false;
+  if (!inv && open <= 0) return false;
+  return true;
+}
+
 export function rankJobsForPayment(jobs, opts, limit = 12) {
-  return (jobs || [])
-    .map((j) => ({ job: j, score: scoreJobForPayment(j, opts) }))
-    .filter((x) => x.score >= 0)
-    .sort((a, b) => b.score - a.score || parseAmount(a.job.openBalance) - parseAmount(b.job.openBalance))
-    .slice(0, limit);
+  const scored = [];
+  for (const j of jobs || []) {
+    if (!maybePaymentCandidate(j, opts)) continue;
+    const score = scoreJobForPayment(j, opts);
+    if (score >= 0) scored.push({ job: j, score });
+  }
+  return sortRanked(scored).slice(0, limit);
+}
+
+/** Yield to input/scroll between batches — sync rank of ~4k jobs froze swipe. */
+function yieldToInput() {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+/**
+ * Rank in chunks so the payment card stays swipeable while matches fill in.
+ * Calls onPartial with the current top `limit` after each chunk (progressive UI).
+ */
+export async function rankJobsForPaymentAsync(
+  jobs,
+  opts,
+  limit = 12,
+  { chunkSize = 200, signal, onPartial } = {}
+) {
+  const list = jobs || [];
+  const scored = [];
+  const size = Math.max(40, chunkSize | 0);
+  let scoredN = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (signal?.aborted) return [];
+    const j = list[i];
+    if (!maybePaymentCandidate(j, opts)) continue;
+    const score = scoreJobForPayment(j, opts);
+    if (score >= 0) {
+      scored.push({ job: j, score });
+      scoredN += 1;
+    }
+    // Yield often enough that touch scroll keeps working on phones.
+    if (i > 0 && i % size === 0) {
+      if (typeof onPartial === "function" && scored.length) {
+        onPartial(sortRanked(scored.slice()).slice(0, limit));
+      }
+      await yieldToInput();
+      if (signal?.aborted) return [];
+    }
+  }
+  return sortRanked(scored).slice(0, limit);
 }

@@ -14,6 +14,18 @@ describe("pending payment Ignore + tap feedback wiring", () => {
     expect(src).toMatch(/paymentJobRank/);
   });
 
+  it("keeps Where-does-it-go swipeable during background jobs load", () => {
+    const src = readFileSync(join(root, "src/components/PendingPaymentPrompts.jsx"), "utf8");
+    // Must register so store defers jobs apply while the card is open.
+    expect(src).toMatch(/registerSheet/);
+    expect(src).toMatch(/data-sheet="pending-payment"/);
+    // Chunked rank — never sync-scan ~4k jobs on the open frame.
+    expect(src).toMatch(/rankJobsForPaymentAsync/);
+    // Do not gate opening the card on loading (was freezing swipe until board ready).
+    expect(src).not.toMatch(/if \(loading && !current\) return/);
+    expect(src).not.toMatch(/if \(IS_TEST \|\| loading \|\| !current\) return null/);
+  });
+
   it("boots global tap flash + haptic", () => {
     const main = readFileSync(join(root, "src/main.jsx"), "utf8");
     const css = readFileSync(join(root, "src/index.css"), "utf8");
