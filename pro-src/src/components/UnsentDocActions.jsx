@@ -20,6 +20,7 @@ import {
   snoozeUnsentDoc,
   unsentDocPath,
 } from "../lib/followUpStatus.js";
+import { closeThen } from "../lib/yield.js";
 
 const BTN =
   "btn bg-slate-100 text-slate-800 w-full border border-slate-200 !px-1.5 !py-2.5 text-[13px] font-bold leading-tight";
@@ -47,6 +48,8 @@ export default function UnsentDocActions({
   onVerifyStart,
   onVerifyDone,
   onClose,
+  /** Parent-owned email compose (reminder popup) — avoids nesting a sheet inside the card. */
+  onSendEmail,
   mb = false,
 }) {
   const nav = useNavigate();
@@ -61,16 +64,25 @@ export default function UnsentDocActions({
   const sendLabel = docKind === "invoice" ? "Send follow-up" : "Send reminder";
 
   const openDoc = () => {
-    onOpen && onOpen();
-    if (job?.id) nav(unsentDocPath(job, docKind));
+    // Hide the reminder first, then navigate after paint.
+    closeThen(
+      () => {
+        onOpen && onOpen();
+      },
+      () => {
+        if (job?.id) nav(unsentDocPath(job, docKind));
+      }
+    );
   };
 
   const dontRemind = () => {
     if (!job?.id || !docKind) return;
     dismissUnsentDoc(job.id, docKind);
     showToast("OK — won't remind you about this " + label);
-    onAction && onAction();
-    onClose && onClose();
+    // Prefer onClose alone — callers that pass both onAction+onClose as advance
+    // used to skip the next card (double advance).
+    if (onClose) onClose();
+    else if (onAction) onAction();
   };
 
   const saveRemindLater = () => {
@@ -83,8 +95,8 @@ export default function UnsentDocActions({
     snoozeUnsentDoc(job.id, docKind, dt);
     showToast("OK — I'll remind you " + dt.replace("T", " ").slice(0, 16));
     setPicking(false);
-    onAction && onAction();
-    onClose && onClose();
+    if (onClose) onClose();
+    else if (onAction) onAction();
   };
 
   const verifyItem = {
@@ -135,12 +147,14 @@ export default function UnsentDocActions({
           label="Verify"
           className={BTN}
           onStart={() => {
-            onVerifyStart && onVerifyStart();
-            onAction && onAction();
+            // Close-first when parent supplies onVerifyStart; else refresh via onAction.
+            if (onVerifyStart) onVerifyStart();
+            else if (onAction) onAction();
           }}
           onDone={(result) => {
             onVerifyDone && onVerifyDone(result);
-            onAction && onAction();
+            // Reminders tab refreshes via onAction; popup parents omit it to avoid double advance.
+            if (!onVerifyStart && onAction) onAction();
           }}
         />
         <button
@@ -148,6 +162,10 @@ export default function UnsentDocActions({
           className={BTN}
           onClick={() => {
             if (!job?.id) return showToast("Link this reminder to a job first");
+            if (typeof onSendEmail === "function") {
+              closeThen(onClose, () => onSendEmail(docKind, job));
+              return;
+            }
             setEmailing(true);
           }}
           data-testid="unsent-doc-send-reminder"

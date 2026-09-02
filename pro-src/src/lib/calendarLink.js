@@ -62,17 +62,41 @@ export function calendarUpsertDescription({ notes, calEventId, createFallback } 
   return createFallback != null ? createFallback : `Created in ${productName()}`;
 }
 
+/** calEventId / jobId maps — one build per jobs-array identity (reminder hot path). */
+const calLinkIndexCache = new WeakMap();
+
+export function calLinkIndex(jobs) {
+  const list = jobs || [];
+  const hit = calLinkIndexCache.get(list);
+  if (hit) return hit;
+  const byCal = new Map();
+  const byId = new Map();
+  for (const j of list) {
+    if (!j || j._archived || j._deleted) continue;
+    if (j.id != null && j.id !== "") byId.set(String(j.id), j);
+    const cid = j.calEventId;
+    if (cid != null && cid !== "") byCal.set(String(cid), j);
+  }
+  const built = { byCal, byId };
+  try {
+    calLinkIndexCache.set(list, built);
+  } catch {
+    /* non-object list — skip cache */
+  }
+  return built;
+}
+
 /** Find a job linked to this calendar event (primary calEventId or leJobId tag). */
 export function linkedJobForEvent(event, jobs) {
   if (!event) return null;
+  const { byCal, byId } = calLinkIndex(jobs);
   const eid = event.id || "";
-  const tagId = jobIdFromEventDescription(event.description);
-  const list = (jobs || []).filter((j) => !j._archived && !j._deleted);
   if (eid) {
-    const byCal = list.find((j) => String(j.calEventId || "") === String(eid));
-    if (byCal) return byCal;
+    const byCalHit = byCal.get(String(eid));
+    if (byCalHit) return byCalHit;
   }
-  if (tagId) return list.find((j) => String(j.id) === String(tagId)) || null;
+  const tagId = jobIdFromEventDescription(event.description);
+  if (tagId) return byId.get(String(tagId)) || null;
   return null;
 }
 
@@ -110,6 +134,36 @@ export function isPendingCalEventId(id) {
   return String(id || "").startsWith("pending-");
 }
 
+/** Age of pending-{epochMs} ids. Unknown shape → 0 (not treated as stale by age alone). */
+export function pendingCalEventAgeMs(id, now = Date.now()) {
+  const m = String(id || "").match(/^pending-(\d{10,})$/);
+  if (!m) return 0;
+  const created = Number(m[1]);
+  if (!Number.isFinite(created) || created <= 0) return 0;
+  return Math.max(0, (typeof now === "number" ? now : Date.now()) - created);
+}
+
+/**
+ * Optimistic drafts that never got a Google id — drop after 6h, or once the
+ * appointment day has fully passed (stops phantom inspection login notices).
+ */
+export function isStalePendingCalEvent(event, now = new Date()) {
+  if (!isPendingCalEventId(event?.id)) return false;
+  const ts = now instanceof Date ? now.getTime() : Number(now) || Date.now();
+  const age = pendingCalEventAgeMs(event.id, ts);
+  if (age >= 6 * 60 * 60 * 1000) return true;
+  const startDay = eventStartKey(event).slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(startDay)) {
+    const today = new Date(ts);
+    const y = today.getFullYear();
+    const m = String(today.getMonth() + 1).padStart(2, "0");
+    const d = String(today.getDate()).padStart(2, "0");
+    const todayStr = `${y}-${m}-${d}`;
+    if (startDay < todayStr) return true;
+  }
+  return false;
+}
+
 function eventStartKey(e) {
   return String(evStart(e) || e?.start || "").slice(0, 16);
 }
@@ -124,10 +178,13 @@ export function eventsMatchApptSlot(a, b) {
  * Merge pulled Google events with local optimistic "pending-*" rows.
  * Drop a pending when a real event already occupies the same title+start (prevents
  * triple copies after duplicate: original + pending + pulled real).
+ * Also drop stale pendings that never synced (phantom login inspection notices).
  */
-export function mergePendingCalendarEvents(prev, pulled) {
+export function mergePendingCalendarEvents(prev, pulled, now = new Date()) {
   const pulledList = Array.isArray(pulled) ? pulled : [];
-  const pending = (prev || []).filter((e) => isPendingCalEventId(e.id));
+  const pending = (prev || []).filter(
+    (e) => isPendingCalEventId(e.id) && !isStalePendingCalEvent(e, now)
+  );
   const merged = [...pulledList];
   for (const p of pending) {
     const covered = pulledList.some((e) => !isPendingCalEventId(e.id) && eventsMatchApptSlot(e, p));

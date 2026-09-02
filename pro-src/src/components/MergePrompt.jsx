@@ -242,13 +242,30 @@ export default function MergePrompt() {
   claimReminderSlots(reminderBadge || 0);
   const budgetOk = canShowNameSortPrompt();
 
-  const sug = useMemo(() => {
-    if (!budgetOk) return null;
-    // Don't start a fresh heavy scan while jobs are still loading — but never
-    // drop an already-open card when a long refresh flips loading (Levi
-    // 2026-09-01: popups stick / unresponsive when loading >1 min).
-    if (loading && !opened) return null;
-    return findMergeSuggestion(jobs);
+  // NEVER compute findMergeSuggestion inside useMemo/render (Levi 2026-09-02).
+  // Measured ~150–700ms+ with localStorage in an O(n²) loop — blocked Ignore on
+  // payment/reminder cards that happened to be on screen. Idle + state instead.
+  const [sug, setSug] = useState(null);
+  useEffect(() => {
+    if (!budgetOk) {
+      setSug(null);
+      return undefined;
+    }
+    if (loading && !opened) return undefined;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      // Don't O(n²) scan under an open reminder / payment card.
+      if (isScreenCovered()) return;
+      const next = findMergeSuggestion(jobs);
+      if (!cancelled) setSug(next);
+    };
+    // Far past popup paint; no rIC timeout (that forced the scan while busy).
+    const t = setTimeout(run, opened ? 0 : 8_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [jobs, loading, tick, budgetOk, opened]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Count each name-sort card against today's shared cap (once per pair).

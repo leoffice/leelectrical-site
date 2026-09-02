@@ -2,6 +2,7 @@
 // (clientGroup OR normalized name), and per-card quick actions.
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../state/store.jsx";
+import { anySheetOpen, subscribeSheets } from "../lib/sheetRegistry.js";
 import { CustomerAvatar, GroupJobRow, PaidPill, StagePill } from "../components/JobCard.jsx";
 import { progressPct } from "../lib/stages.js";
 
@@ -595,11 +596,15 @@ export default function Jobs({
 
   // When keep-alive hides this list, freeze the last active-job set so background
   // store polls don't regroup thousands of rows under a screen you can't see.
-  // When keep-alive is hidden, skip O(n) filter on every staged keystroke (JobDetail thrash).
+  // Also freeze while any modal/reminder is open — regrouping 4k jobs under a
+  // tappable card freezes Ignore/Send (Levi 2026-09-02).
+  const [sheetOpenTick, setSheetOpenTick] = useState(0);
+  useEffect(() => subscribeSheets(() => setSheetOpenTick((t) => t + 1)), []);
+  const sheetsBlockBoard = anySheetOpen();
   const frozenActiveRef = useRef(null);
   const frozenForJobsRef = useRef(null);
   const activeLive = useMemo(() => {
-    if (!listActive) return frozenActiveRef.current || [];
+    if (!listActive || sheetsBlockBoard) return frozenActiveRef.current || [];
     // Same base list as when we froze → identical rows: REUSE the frozen array
     // so the module-scope grouping caches (keyed on `active` identity) hold.
     // Recomputing on every listActive flip handed the caches a fresh array and
@@ -612,8 +617,9 @@ export default function Jobs({
     frozenActiveRef.current = next;
     frozenForJobsRef.current = jobs;
     return next;
-  }, [jobs, listActive]);
-  const active = listActive ? activeLive : frozenActiveRef.current || [];
+  }, [jobs, listActive, sheetsBlockBoard, sheetOpenTick]);
+  const active =
+    listActive && !sheetsBlockBoard ? activeLive : frozenActiveRef.current || [];
   // Invoice / estimate / payment # hits always surface (even fully paid).
   // Customer number/name search keeps normal chips (open-only expand) — Levi 2026-08-05.
   const matchesChip = useCallback(

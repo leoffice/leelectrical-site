@@ -1,5 +1,10 @@
 // Status-aware follow-ups — respect recent sends, unsent docs, contextual nudges.
-import { lastDocSend, docSendInFlight, docSendSucceeded } from "./docSendStatus.js";
+import {
+  lastDocSend,
+  docSendInFlight,
+  docSendSucceeded,
+  indexDocSendCommands,
+} from "./docSendStatus.js";
 import { classifyAppointment } from "./appointmentActions.js";
 import { addDays } from "./calendarDue.js";
 import { openBalance, invoiceTotal, invoiceAgeDays } from "./customers.js";
@@ -36,10 +41,10 @@ export function hasDoc(job, docKind) {
 }
 
 /** True only when the doc exists locally but no email record confirms delivery. */
-export function docNeverSent(job, docKind, commands = []) {
+export function docNeverSent(job, docKind, commands = [], cmdIndex = null) {
   if (!hasDoc(job, docKind)) return false;
-  if (docSendInFlight(commands, job.id, docKind)) return false;
-  if (docSendSucceeded(commands, job, docKind)) return false;
+  if (docSendInFlight(commands, job.id, docKind, cmdIndex)) return false;
+  if (docSendSucceeded(commands, job, docKind, cmdIndex)) return false;
   if (lastDocSend(job, docKind)) return false;
   return true;
 }
@@ -226,13 +231,15 @@ export function clearUnsentSnooze(jobId, docKind) {
   saveUnsentSnoozed(st);
 }
 
-export function isUnsentSnoozed(jobId, docKind, now = new Date()) {
-  const until = loadUnsentSnoozed()[unsentKey(jobId, docKind)];
+export function isUnsentSnoozed(jobId, docKind, now = new Date(), snoozedMap = null) {
+  const map = snoozedMap || loadUnsentSnoozed();
+  const until = map[unsentKey(jobId, docKind)];
   if (!until) return false;
   const t = new Date(until).getTime();
   if (!Number.isFinite(t)) return false;
   if (t <= now.getTime()) {
-    clearUnsentSnooze(jobId, docKind);
+    // Only mutate storage when we own the live map (per-pass maps stay read-only).
+    if (!snoozedMap) clearUnsentSnooze(jobId, docKind);
     return false;
   }
   return true;
@@ -263,18 +270,26 @@ export let lastUndatedEstimateSuppressCount = 0;
 export function unsentDocCandidates(
   jobs,
   commands = [],
-  { dismissed = loadUnsentDismissed(), now = new Date() } = {}
+  {
+    dismissed = loadUnsentDismissed(),
+    now = new Date(),
+    snoozed = null,
+    cmdIndex = null,
+  } = {}
 ) {
   const out = [];
   let undatedEstimates = 0;
   const nowMs = now instanceof Date ? now.getTime() : Date.now();
   const todayYmd = localYmd(now);
+  // One localStorage parse + one commands index for the whole pass (was ~8k reads).
+  const snoozedMap = snoozed || loadUnsentSnoozed();
+  const sendIndex = cmdIndex || indexDocSendCommands(commands);
   for (const job of jobs || []) {
     if (!job?.id || job.paid || job._archived || job._deleted) continue;
     for (const kind of ["invoice", "estimate"]) {
-      if (!docNeverSent(job, kind, commands)) continue;
+      if (!docNeverSent(job, kind, commands, sendIndex)) continue;
       if (dismissed[unsentKey(job.id, kind)]) continue;
-      if (isUnsentSnoozed(job.id, kind, now)) continue;
+      if (isUnsentSnoozed(job.id, kind, now, snoozedMap)) continue;
       // Invoices: last ~month (Levi 2026-08-04). Estimates: last ~month; undated suppressed.
       if (kind === "invoice") {
         const age = invoiceAgeDays(job, nowMs);

@@ -24,7 +24,7 @@ import { calendarServiceLocation } from "../lib/customerSync.js";
 import { evStart, fmt$, parseAmount, todayStr } from "../lib/format.js";
 import { normalizePayments } from "../lib/payments.js";
 import { unhandledCount } from "../lib/sas.js";
-import { activeReminderCount } from "../lib/followUpReminders.js";
+import { subscribePromptScan, requestScan } from "../lib/promptScanner.js";
 import { customerSyncPayload, qboCustomerToJobPatch } from "../lib/customerSync.js";
 import { customerQboJobPatch } from "../lib/customerQboLink.js";
 import {
@@ -501,18 +501,23 @@ export function StoreProvider({ children }) {
     };
   }, [refreshJobs, refreshCommands, refreshDev, refreshEvents, refreshSas, refreshEmailInsights, refreshNomerge]);
 
-  /** Once-daily customer + invoice dedupe scan after jobs load — deferred so the list can paint first. */
+  /** Once-daily customer + invoice dedupe — never on the critical popup path.
+   * Levi 2026-09-02: prior rIC(timeout:1500) still ran a multi-second O(n²)
+   * localStorage scan on every open while Where-go / Unsent were frozen. */
   const dedupeFpRef = useRef("");
   useEffect(() => {
     if (loading) return;
     if (!jobs || !jobs.length) return;
-    // Quiet polls reuse the same job set — skip re-scanning thousands of customers.
-    const fp = `${jobs.length}:${syncedAt || 0}`;
+    // Day key only — do not re-arm on every syncedAt / jobs identity tick.
+    const day = new Date().toISOString().slice(0, 10);
+    const fp = `${day}:${jobs.length}`;
     if (fp === dedupeFpRef.current && dedupeScan) return;
     let cancelled = false;
     const run = () => {
       if (cancelled) return;
-      const scan = runDailyDedupeScan(jobs);
+      // Snapshot so a mid-scan jobs refresh cannot restart this.
+      const snap = jobs;
+      const scan = runDailyDedupeScan(snap);
       if (cancelled) return;
       dedupeFpRef.current = fp;
       setDedupeScan(scan);
@@ -523,20 +528,14 @@ export function StoreProvider({ children }) {
         showToast("Daily dedupe scan — " + parts.join(", "));
       }
     };
-    // Let React paint the jobs list before the merge scan touches the main thread.
-    let idleId = 0;
-    let t = 0;
-    if (typeof requestIdleCallback === "function") {
-      idleId = requestIdleCallback(run, { timeout: 1500 });
-    } else {
-      t = setTimeout(run, 80);
-    }
+    // Wait well past first paint + reminder cards (phone boot pile-up window).
+    // No rIC timeout — that forced the scan onto a busy main thread.
+    const t = setTimeout(run, 12_000);
     return () => {
       cancelled = true;
-      if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
-      if (t) clearTimeout(t);
+      clearTimeout(t);
     };
-  }, [jobs, loading, syncedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loading, jobs && jobs.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const SYNC_PHASES = useMemo(
     () => [
@@ -1605,31 +1604,22 @@ export function StoreProvider({ children }) {
 
   const sasBadge = useMemo(() => unhandledCount(sasCalls, sasTickets), [sasCalls, sasTickets]);
 
-  // Use base jobs (not effectiveJobs) so typing staged notes doesn't recompute
-  // badges and invalidate DataCtx for the whole shell.
-  // Idle: scanning events×jobs for the badge must not freeze swipe when a
-  // payment notice refreshes the board (Levi 2026-09-01).
+  // Badge count comes from the shared prompt scanner — never scan 4k jobs here
+  // on every jobs/commands tick while a popup is open (Levi 2026-09-02).
   const [reminderBadge, setReminderBadge] = useState(0);
   useEffect(() => {
-    let cancelled = false;
-    const run = () => {
-      if (cancelled) return;
-      const n = activeReminderCount(events, jobs, todayStr(), new Date(), commands);
-      if (cancelled) return;
-      startTransition(() => setReminderBadge(n));
-    };
-    let idleId = 0;
-    let t = 0;
-    if (typeof requestIdleCallback === "function") {
-      idleId = requestIdleCallback(run, { timeout: 900 });
-    } else {
-      t = setTimeout(run, 40);
-    }
-    return () => {
-      cancelled = true;
-      if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
-      if (t) clearTimeout(t);
-    };
+    return subscribePromptScan((snap) => {
+      startTransition(() => setReminderBadge(snap.count || 0));
+    });
+  }, []);
+  useEffect(() => {
+    requestScan({
+      events,
+      jobs,
+      commands,
+      today: todayStr(),
+      reason: "badge",
+    });
   }, [events, jobs, commands]);
 
   const devBadge = useMemo(

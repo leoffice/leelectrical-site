@@ -1,6 +1,6 @@
 // Login follow-up prompts — service-call appointments, must-today loop, inspections.
 import { evStart } from "./format.js";
-import { linkedJobForEvent, suggestJobsForEvent } from "./calendarLink.js";
+import { calLinkIndex, linkedJobForEvent, suggestJobsForEvent } from "./calendarLink.js";
 import { addDays } from "./calendarDue.js";
 import { daysBetween } from "./dateUtils.js";
 import {
@@ -478,14 +478,14 @@ export function inspectionCandidates(events, today, now = new Date()) {
 export function resolveReminderJob(event, jobs, st = {}) {
   const linked = linkedJobForEvent(event, jobs);
   if (linked) return linked;
-  const list = (jobs || []).filter((j) => j?.id && !j._archived && !j._deleted);
+  const { byId } = calLinkIndex(jobs);
   if (st?.jobId) {
-    const byId = list.find((j) => String(j.id) === String(st.jobId));
-    if (byId) return byId;
+    const hit = byId.get(String(st.jobId));
+    if (hit) return hit;
   }
   if (st?.linkedJobId) {
-    const byLink = list.find((j) => String(j.id) === String(st.linkedJobId));
-    if (byLink) return byLink;
+    const hit = byId.get(String(st.linkedJobId));
+    if (hit) return hit;
   }
   return null;
 }
@@ -849,7 +849,7 @@ export function buildReminderList(
   const list = [];
   const state = loadState();
 
-  for (const item of unsentDocCandidates(jobs, commands)) {
+  for (const item of unsentDocCandidates(jobs, commands, { now })) {
     const label = item.docKind === "invoice" ? "Invoice" : "Estimate";
     const no = item.docNo ? " #" + item.docNo : "";
     const job = item.job;
@@ -968,8 +968,13 @@ export function buildPromptQueue(events, jobs, today, now = new Date(), commands
       priority: item.state?.priority || "medium",
     });
   }
-  for (const item of unsentDocCandidates(jobs, commands)) {
-    queue.push({ kind: "unsent_doc", priority: "high", ...item });
+  for (const item of unsentDocCandidates(jobs, commands, { now })) {
+    queue.push({
+      kind: "unsent_doc",
+      priority: "high",
+      id: "unsent:" + item.job.id + ":" + item.docKind,
+      ...item,
+    });
   }
   for (const event of inspectionCandidates(events, today, now)) {
     const ymd = eventYmd(event);

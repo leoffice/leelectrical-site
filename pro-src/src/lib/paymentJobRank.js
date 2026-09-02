@@ -1,6 +1,7 @@
 // Rank open (and name-searched) jobs for the payment-notice picker.
 import { parseAmount } from "./format.js";
 import { nameQueryMatches } from "./nameAliases.js";
+import { yieldToInput } from "./yield.js";
 
 /** Whole-token match — "electric" must not hit "electrical". */
 export function wordIn(blob, tok) {
@@ -127,7 +128,39 @@ function sortRanked(scored) {
   );
 }
 
-/** Cheap gate before full score — skip closed shells with no name hint. */
+/**
+ * Cheap gate before full score.
+ * CRITICAL (Levi 2026-09-02 freeze): never return true for *every* job just
+ * because fromName/query is set — that forced a full ~4k regex score on the
+ * UI thread ("Finding matches…" stuck ~1 min). Prefilter by cheap customer
+ * / invoice / address includes first; scoreJob still does the precise match.
+ */
+function cheapNameHaystack(job) {
+  return [
+    job.customer,
+    job.customerName,
+    job.invoiceNo,
+    job.serviceAddress,
+    job.address,
+    job.billingAddress,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function cheapTokenHit(hay, text) {
+  const raw = String(text || "")
+    .toLowerCase()
+    .trim();
+  if (!raw || !hay) return false;
+  if (hay.includes(raw)) return true;
+  const toks = raw.split(/[^a-z0-9']+/).filter((t) => t.length >= 3);
+  if (!toks.length) return false;
+  // Any strong token hit is enough to enter the scorer (aliases handled there).
+  return toks.some((t) => hay.includes(t));
+}
+
 function maybePaymentCandidate(job, { query, fromName } = {}) {
   if (!job) return false;
   const open = parseAmount(job.openBalance);
@@ -135,7 +168,16 @@ function maybePaymentCandidate(job, { query, fromName } = {}) {
   const inv = String(job.invoiceNo || "").trim();
   const q = String(query || "").trim();
   const from = String(fromName || "").trim();
-  if (q || from) return true; // name search — keep; scoreJob filters
+  if (q || from) {
+    const hay = cheapNameHaystack(job);
+    if (cheapTokenHit(hay, q) || cheapTokenHit(hay, from)) return true;
+    // Amount-only / open invoices still worth a look when searching by name
+    // failed the cheap gate — skip paid shells with no open balance.
+    if (paid && open <= 0.01) return false;
+    if (!inv && open <= 0) return false;
+    // No name hint on this row — do not full-score it.
+    return false;
+  }
   if (paid && open <= 0.01) return false;
   if (!inv && open <= 0) return false;
   return true;
@@ -151,17 +193,6 @@ export function rankJobsForPayment(jobs, opts, limit = 12) {
   return sortRanked(scored).slice(0, limit);
 }
 
-/** Yield to input/scroll between batches — sync rank of ~4k jobs froze swipe. */
-function yieldToInput() {
-  return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => setTimeout(resolve, 0));
-    } else {
-      setTimeout(resolve, 0);
-    }
-  });
-}
-
 /**
  * Rank in chunks so the payment card stays swipeable while matches fill in.
  * Calls onPartial with the current top `limit` after each chunk (progressive UI).
@@ -170,23 +201,26 @@ export async function rankJobsForPaymentAsync(
   jobs,
   opts,
   limit = 12,
-  { chunkSize = 200, signal, onPartial } = {}
+  { chunkSize = 80, signal, onPartial } = {}
 ) {
   const list = jobs || [];
   const scored = [];
-  const size = Math.max(40, chunkSize | 0);
-  let scoredN = 0;
+  // Smaller chunks = more yields = Ignore/swipe stay live on phones (Levi 2026-09-02).
+  const size = Math.max(24, chunkSize | 0);
+  let sinceYield = 0;
   for (let i = 0; i < list.length; i++) {
     if (signal?.aborted) return [];
     const j = list[i];
-    if (!maybePaymentCandidate(j, opts)) continue;
-    const score = scoreJobForPayment(j, opts);
-    if (score >= 0) {
-      scored.push({ job: j, score });
-      scoredN += 1;
+    if (!maybePaymentCandidate(j, opts)) {
+      sinceYield += 1;
+    } else {
+      const score = scoreJobForPayment(j, opts);
+      if (score >= 0) scored.push({ job: j, score });
+      sinceYield += 1;
     }
-    // Yield often enough that touch scroll keeps working on phones.
-    if (i > 0 && i % size === 0) {
+    // Yield on scan progress (not only scored hits) so empty stretches still breathe.
+    if (sinceYield >= size) {
+      sinceYield = 0;
       if (typeof onPartial === "function" && scored.length) {
         onPartial(sortRanked(scored.slice()).slice(0, limit));
       }

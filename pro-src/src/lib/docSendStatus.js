@@ -70,12 +70,46 @@ export function lastDocSend(job, docKind, { docNo } = {}) {
   return qboDocSend(job, docKind, { docNo: no });
 }
 
+/**
+ * Index send_invoice / send_estimate commands once per reminder pass.
+ * Avoids O(jobs × commands) linear scans inside unsentDocCandidates.
+ */
+export function indexDocSendCommands(commands) {
+  const inFlight = new Set();
+  const succeeded = new Map(); // `${type}:${jobId}` → list of docNos ("" = any)
+  for (const c of commands || []) {
+    if (!c || (c.type !== "send_invoice" && c.type !== "send_estimate")) continue;
+    const jobId = String(c.jobId || "");
+    if (!jobId) continue;
+    const key = c.type + ":" + jobId;
+    if (c.status === "queued" || c.status === "working") inFlight.add(key);
+    if (c.status === "done") {
+      const pl = c.payload || {};
+      const cmdNo = s(pl.invoiceNo || pl.estimateNo);
+      let list = succeeded.get(key);
+      if (!list) {
+        list = [];
+        succeeded.set(key, list);
+      }
+      list.push(cmdNo);
+    }
+  }
+  return { inFlight, succeeded };
+}
+
 /** True when a send command completed successfully for this job + doc. */
-export function docSendSucceeded(commands, job, docKind) {
+export function docSendSucceeded(commands, job, docKind, index) {
   const jobId = String(job?.id || "");
   if (!jobId) return false;
   const type = docKind === "invoice" ? "send_invoice" : "send_estimate";
   const docNo = docNoForJob(job, docKind);
+  const key = type + ":" + jobId;
+  if (index) {
+    const list = index.succeeded.get(key);
+    if (!list || !list.length) return false;
+    if (!docNo) return true;
+    return list.some((cmdNo) => !cmdNo || cmdNo === docNo);
+  }
   return (commands || []).some((c) => {
     if (!c || c.type !== type || c.status !== "done" || String(c.jobId) !== jobId) return false;
     const pl = c.payload || {};
@@ -86,8 +120,10 @@ export function docSendSucceeded(commands, job, docKind) {
 }
 
 /** True when a send_invoice / send_estimate command is in flight for this job + kind. */
-export function docSendInFlight(commands, jobId, docKind) {
+export function docSendInFlight(commands, jobId, docKind, index) {
   const type = docKind === "invoice" ? "send_invoice" : "send_estimate";
+  const key = type + ":" + String(jobId);
+  if (index) return index.inFlight.has(key);
   return (commands || []).some(
     (c) =>
       c &&
