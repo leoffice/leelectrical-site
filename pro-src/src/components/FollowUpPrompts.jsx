@@ -1,5 +1,13 @@
 // Login follow-up popups — service calls, must-today loop, inspections.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import PromptSurface from "./PromptSurface.jsx";
 import { Fld } from "./Sheet.jsx";
@@ -69,7 +77,7 @@ import {
 } from "../lib/followUpStatus.js";
 import VerifyReminderButton from "./VerifyReminderButton.jsx";
 import UnsentDocActions from "./UnsentDocActions.jsx";
-import { isScreenCovered } from "../lib/sheetRegistry.js";
+import { isScreenCovered, registerSheet } from "../lib/sheetRegistry.js";
 
 function SmartFollowUpActions({
   event,
@@ -1121,6 +1129,9 @@ function ServiceCallSheet({
 export default function FollowUpPrompts() {
   // Data-only: reminder sheets must not recompute on every notes keystroke.
   const { events, jobs, commands, loading, showToast } = useStoreData();
+  // Mid-tap board refresh must not restart a full unsent/events scan.
+  const deferredJobs = useDeferredValue(jobs);
+  const deferredEvents = useDeferredValue(events);
   const nav = useNavigate();
   const [queue, setQueue] = useState([]);
   const [current, setCurrent] = useState(null);
@@ -1129,6 +1140,9 @@ export default function FollowUpPrompts() {
   const [pauseTick, setPauseTick] = useState(0);
   const notifiedRef = useRef(new Set());
   const dismissedRef = useRef(loadDismissedIds());
+  // Open-card ref — queue rebuilds bail mid-tap without re-arming effects.
+  const currentTickRef = useRef(null);
+  currentTickRef.current = current;
 
   const today = todayStr();
 
@@ -1229,17 +1243,20 @@ export default function FollowUpPrompts() {
     const onVerifyDone = () => {
       if (IS_TEST || shouldSuppressPrompts() || isRemindersPaused()) return;
       if (hasBlockingActionSheet()) return;
+      if (currentTickRef.current) return;
       const q = filterDismissed(
-        buildPromptQueue(events, jobs, today, new Date(), commands),
+        buildPromptQueue(deferredEvents, deferredJobs, today, new Date(), commands),
         dismissedRef.current
       );
-      setQueue(q);
-      setCurrent((c) => c || q[0] || null);
+      startTransition(() => {
+        setQueue(q);
+        setCurrent((c) => c || q[0] || null);
+      });
       setHiddenForNav(false);
     };
     window.addEventListener("lepro-reminder-verify-done", onVerifyDone);
     return () => window.removeEventListener("lepro-reminder-verify-done", onVerifyDone);
-  }, [events, jobs, today, commands]);
+  }, [deferredEvents, deferredJobs, today, commands]);
 
   useEffect(() => {
     const restore = () => {
@@ -1255,15 +1272,18 @@ export default function FollowUpPrompts() {
     if (IS_TEST || shouldSuppressPrompts()) return;
     if (!hiddenForNav) return;
     if (hasBlockingActionSheet()) return;
+    if (currentTickRef.current) return;
     setHiddenForNav(false);
     const q = filterDismissed(
-      buildPromptQueue(events, jobs, today, new Date(), commands),
+      buildPromptQueue(deferredEvents, deferredJobs, today, new Date(), commands),
       dismissedRef.current
     );
-    setQueue(q);
-    // Only show next if nothing is currently open — never re-stack.
-    setCurrent((c) => c || q[0] || null);
-  }, [pauseTick, hiddenForNav, events, jobs, today, commands]);
+    startTransition(() => {
+      setQueue(q);
+      // Only show next if nothing is currently open — never re-stack.
+      setCurrent((c) => c || q[0] || null);
+    });
+  }, [pauseTick, hiddenForNav, deferredEvents, deferredJobs, today, commands]);
 
   const clearNotified = useCallback((eventIds) => {
     for (const id of eventIds || []) notifiedRef.current.delete(id);
@@ -1291,43 +1311,98 @@ export default function FollowUpPrompts() {
     [today]
   );
 
-  const refreshQueue = useCallback(() => {
-    if (loading || !events?.length) return;
-    const q = filterDismissed(
-      buildPromptQueue(events, jobs, today, new Date(), commands),
-      dismissedRef.current
-    );
-    setQueue(q);
-    setCurrent((c) => c || (hasBlockingActionSheet() ? null : q[0] || null));
-  }, [events, jobs, loading, today, commands]);
-
-  useEffect(() => {
-    if (loading || IS_TEST) return;
-    askReminderNotifyPermission();
-    const q = filterDismissed(
-      buildPromptQueue(events, jobs, today, new Date(), commands),
-      dismissedRef.current
-    );
-    setQueue(q);
-    setCurrent((c) => c || (hasBlockingActionSheet() ? null : q[0] || null));
-    if (q.length && !sessionAlreadyPrompted()) markSessionPrompted();
-  }, [loading, events, jobs, today, commands]);
-
-  // `current` + notifyDueItem via refs, and NO pauseTick dep: with them in the
-  // dep array this effect re-armed (and ran the O(events×jobs)
-  // buildPromptQueue) every 5 seconds forever — the "30s" interval below never
-  // actually fired (perf audit Batch C, 2026-08-11).
-  const currentTickRef = useRef(current);
-  currentTickRef.current = current;
   const notifyDueItemRef = useRef(notifyDueItem);
   notifyDueItemRef.current = notifyDueItem;
+
+  // Register *before paint* (extra to Sheet's after-paint register) so jobs
+  // apply yields while Unsent Invoice / reminder cards are open — same pattern
+  // as the Where-does-it-go payment card (Levi 2026-09-02).
+  useLayoutEffect(() => {
+    if (IS_TEST || !current) return undefined;
+    return registerSheet();
+  }, [current && itemKey(current)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const refreshQueue = useCallback(() => {
+    // Unsent invoice cards need jobs, not events — don't wait on calendar.
+    if (loading && !(deferredJobs?.length || deferredEvents?.length)) return;
+    // Open reminder stays live — never re-scan mid-tap.
+    if (currentTickRef.current) return;
+    const run = () => {
+      if (currentTickRef.current) return;
+      const q = filterDismissed(
+        buildPromptQueue(deferredEvents, deferredJobs, today, new Date(), commands),
+        dismissedRef.current
+      );
+      startTransition(() => {
+        setQueue(q);
+        setCurrent((c) => c || (hasBlockingActionSheet() ? null : q[0] || null));
+      });
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 800 });
+    else setTimeout(run, 0);
+  }, [deferredEvents, deferredJobs, loading, today, commands]);
+
+  useEffect(() => {
+    if (IS_TEST) return;
+    // Keep an already-open Unsent / reminder card live during board refresh —
+    // do not sync-scan ~4k jobs on every jobs tick while Levi is tapping
+    // (same freeze as Where-does-it-go — Levi 2026-09-02).
+    if (currentTickRef.current) return;
+    // Only wait on loading when we have nothing painted yet.
+    if (loading && !(deferredJobs?.length || deferredEvents?.length)) return;
+    askReminderNotifyPermission();
+    let cancelled = false;
+    const run = () => {
+      if (cancelled || currentTickRef.current) return;
+      const q = filterDismissed(
+        buildPromptQueue(deferredEvents, deferredJobs, today, new Date(), commands),
+        dismissedRef.current
+      );
+      if (cancelled || currentTickRef.current) return;
+      startTransition(() => {
+        setQueue(q);
+        setCurrent((c) => c || (hasBlockingActionSheet() ? null : q[0] || null));
+      });
+      if (q.length && !sessionAlreadyPrompted()) markSessionPrompted();
+    };
+    // Two frames so the sheet paints + touch attaches before the scan.
+    let idleId = 0;
+    let t = 0;
+    let raf = 0;
+    const kick = () => {
+      if (typeof requestIdleCallback === "function") {
+        idleId = requestIdleCallback(run, { timeout: 1200 });
+      } else {
+        t = setTimeout(run, 48);
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(kick);
+      });
+    } else {
+      kick();
+    }
+    return () => {
+      cancelled = true;
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
+      if (t) clearTimeout(t);
+    };
+  }, [loading, deferredEvents, deferredJobs, today, commands]);
+
+  // NO pauseTick / current dep: with them in the dep array this effect
+  // re-armed (and ran O(events×jobs) buildPromptQueue) every 5s forever —
+  // the "30s" interval below never actually fired (perf audit Batch C).
   useEffect(() => {
     if (IS_TEST) return;
     const tick = () => {
       if (shouldSuppressPrompts()) return;
       if (hasBlockingActionSheet() && !currentTickRef.current) return;
+      // Don't freeze an open Unsent card with a sync 4k-job scan.
+      if (currentTickRef.current) return;
       const q = filterDismissed(
-        buildPromptQueue(events, jobs, today, new Date(), commands),
+        buildPromptQueue(deferredEvents, deferredJobs, today, new Date(), commands),
         dismissedRef.current
       );
       const dueNow = q.filter((x) => x.kind === "must_today_nudge" || x.kind === "scheduled_reminder");
@@ -1349,7 +1424,7 @@ export default function FollowUpPrompts() {
     tick();
     const iv = setInterval(tick, 30_000);
     return () => clearInterval(iv);
-  }, [events, jobs, today, commands]);
+  }, [deferredEvents, deferredJobs, today, commands]);
 
   const openEmailFromReminder = useCallback((emailKind, job) => {
     if (!job?.id) return;

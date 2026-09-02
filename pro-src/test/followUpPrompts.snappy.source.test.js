@@ -1,0 +1,28 @@
+// Source guards: Unsent Invoice / reminder popups stay tappable during jobs load.
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("FollowUp / Unsent reminder snappy during board load", () => {
+  it("registers open reminder as a sheet before paint", () => {
+    const src = readFileSync(join(root, "src/components/FollowUpPrompts.jsx"), "utf8");
+    expect(src).toMatch(/registerSheet/);
+    expect(src).toMatch(/useLayoutEffect/);
+    expect(src).toMatch(/useDeferredValue\(jobs\)/);
+    expect(src).toMatch(/useDeferredValue\(events\)/);
+  });
+
+  it("skips full queue rebuild while a card is open", () => {
+    const src = readFileSync(join(root, "src/components/FollowUpPrompts.jsx"), "utf8");
+    expect(src).toMatch(/if \(currentTickRef\.current\) return/);
+    // Do not hard-gate the whole rebuild on loading alone (unsent needs jobs).
+    expect(src).toMatch(
+      /if \(loading && !\(deferredJobs\?\.length \|\| deferredEvents\?\.length\)\) return/
+    );
+    expect(src).not.toMatch(/if \(loading \|\| IS_TEST\) return/);
+    expect(src).not.toMatch(/if \(loading \|\| !events\?\.length\) return/);
+  });
+});
