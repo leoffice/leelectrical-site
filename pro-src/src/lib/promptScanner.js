@@ -118,8 +118,32 @@ async function runLoop() {
  * Ask for a scan. Coalesces: at most one in flight + one pending.
  * @param {{ events?: any[], jobs?: any[], commands?: any[], today: string, now?: Date, reason?: string }} input
  */
+let bootHoldUntil = 0;
+
+/** Hold scans until boot quiet window ends (Levi 2026-09-02 V485). */
+export function holdPromptScansForMs(ms = 12_000) {
+  bootHoldUntil = Date.now() + Math.max(0, ms | 0);
+}
+
 export function requestScan(input) {
   if (!input || !input.today) return;
+  // Drop early boot scans — they owned the main thread while popups painted.
+  if (Date.now() < bootHoldUntil && input.reason !== "verify-done") {
+    pending = {
+      events: input.events || [],
+      jobs: input.jobs || [],
+      commands: input.commands || [],
+      today: input.today,
+      now: input.now,
+      reason: input.reason || "boot-deferred",
+    };
+    // Schedule one kick after the hold — do not run now.
+    const wait = bootHoldUntil - Date.now() + 50;
+    setTimeout(() => {
+      if (Date.now() >= bootHoldUntil) void runLoop();
+    }, Math.max(50, wait));
+    return;
+  }
   pending = {
     events: input.events || [],
     jobs: input.jobs || [],

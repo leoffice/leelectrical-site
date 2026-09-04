@@ -29,6 +29,7 @@ const Settings = React.lazy(() => import("./views/Settings.jsx"));
 const Archive = React.lazy(() => import("./views/Archive.jsx"));
 const Permits = React.lazy(() => import("./views/Permits.jsx"));
 const TransactionHistory = React.lazy(() => import("./views/TransactionHistory.jsx"));
+const OfficeReport = React.lazy(() => import("./views/OfficeReport.jsx"));
 
 // Internal-only views (Dev, and Build = /progress) are lazy so they are
 // code-split out of the main chunk. A non-internal tenant never registers
@@ -74,6 +75,7 @@ import { appointmentContextFromRoute } from "./lib/appointmentContext.js";
 import { logOff } from "./lib/lock.js";
 import { useAppSettings } from "./lib/appSettings.js";
 import { isAssistantEntitledLocally } from "./lib/assistantLicenseClient.js";
+import { anySheetOpen, subscribeSheets } from "./lib/sheetRegistry.js";
 
 
 /**
@@ -96,6 +98,7 @@ const ROUTE_ELEMENTS = {
   "/today": <Today />,
   "/reminders": <Reminders />,
   "/history": <TransactionHistory />,
+  "/office-report": <OfficeReport />,
   "/time": <Time />,
   "/projects": <Projects />,
   "/projects/:projectId": <Projects />,
@@ -268,6 +271,7 @@ export default function App() {
     setNewJob,
     refresh,
     jobs,
+    loading,
     toggleChat,
     chatUnread,
   } = useStoreData();
@@ -283,6 +287,47 @@ export default function App() {
   const assistantOk = isAssistantEntitledLocally({ internal });
   // Live build stamp under Log off (Levi 2026-08-05: "V341" next to full parity build).
   const [appVersionLabel, setAppVersionLabel] = useState("");
+  // Stagger sheet mounts (Levi 2026-09-04 freeze): payment "Where does it go?"
+  // must stay swipeable. Mount payments alone first; hold dedupe/follow-up/
+  // email-insight scanners until the payment card is gone so they don't steal
+  // Ignore/swipe (Levi 2026-09-04 Zelle stuck 3–4 min).
+  const [bootPayments, setBootPayments] = useState(false);
+  const [bootHeavy, setBootHeavy] = useState(false);
+  useEffect(() => {
+    if (loading) {
+      setBootPayments(false);
+      setBootHeavy(false);
+      return undefined;
+    }
+    let cancelled = false;
+    let unsub = null;
+    const tPay = setTimeout(() => {
+      if (!cancelled) setBootPayments(true);
+    }, 4_000);
+    const armHeavy = () => {
+      if (cancelled) return;
+      if (anySheetOpen()) {
+        if (unsub) return;
+        unsub = subscribeSheets((n) => {
+          if (n > 0) return;
+          if (unsub) {
+            unsub();
+            unsub = null;
+          }
+          if (!cancelled) setBootHeavy(true);
+        });
+        return;
+      }
+      setBootHeavy(true);
+    };
+    const tHeavy = setTimeout(armHeavy, 25_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(tPay);
+      clearTimeout(tHeavy);
+      if (unsub) unsub();
+    };
+  }, [loading]);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -511,12 +556,18 @@ export default function App() {
         <DocConfirmWatcher />
         <SendInvoiceWatcher />
         <QboSyncIssueWatcher />
-        <InvoiceDedupAutoResolver />
-        <DedupePrompts />
-        <FollowUpPrompts />
-        <EmailInsightPrompts />
-        <PendingPaymentPrompts />
-        <DocChangeApprovalPrompts />
+        {/* Payment notices first (Levi 2026-09-04): swipe/Ignore must work even
+            while matches fill in. Heavy scanners wait longer. */}
+        {bootPayments ? <PendingPaymentPrompts /> : null}
+        {bootHeavy ? (
+          <>
+            <InvoiceDedupAutoResolver />
+            <DedupePrompts />
+            <FollowUpPrompts />
+            <EmailInsightPrompts />
+            <DocChangeApprovalPrompts />
+          </>
+        ) : null}
         <InstallAppBanner />
         {/* LiveEdit / dev-mode authoring tools — internal tenants only. */}
         {internal ? <DevModeOverlay /> : null}

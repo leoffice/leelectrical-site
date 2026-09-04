@@ -26,6 +26,28 @@ describe("pending payment Ignore + tap feedback wiring", () => {
     expect(src).not.toMatch(/if \(IS_TEST \|\| loading \|\| !current\) return null/);
   });
 
+  it("does not full-rank ~4k jobs on unmatched Where-does-it-go open", () => {
+    const src = readFileSync(join(root, "src/components/PendingPaymentPrompts.jsx"), "utf8");
+    // V486: unmatched card stays locked with empty search — no first-paint rank.
+    expect(src).toMatch(/wantsFullRank/);
+    expect(src).toMatch(/Do NOT seed pickQuery with payer name on open/);
+    expect(src).toMatch(/setPickQuery\(""\)/);
+    expect(src).toMatch(/setPickLocked\(true\)/);
+    // Sync full-board fallback was a freeze landmine under AbortError.
+    expect(src).not.toMatch(/ranked = rankJobsForPayment\(/);
+    expect(src).toMatch(/EMPTY_RANKED/);
+    expect(src).toMatch(/holdPromptScansForMs/);
+  });
+
+  it("defers heavy scanners until payment sheet clears", () => {
+    const app = readFileSync(join(root, "src/App.jsx"), "utf8");
+    expect(app).toMatch(/bootPayments/);
+    expect(app).toMatch(/bootHeavy/);
+    expect(app).toMatch(/anySheetOpen/);
+    expect(app).toMatch(/subscribeSheets/);
+    expect(app).toMatch(/PendingPaymentPrompts/);
+  });
+
   it("boots global tap flash + haptic", () => {
     const main = readFileSync(join(root, "src/main.jsx"), "utf8");
     const css = readFileSync(join(root, "src/index.css"), "utf8");

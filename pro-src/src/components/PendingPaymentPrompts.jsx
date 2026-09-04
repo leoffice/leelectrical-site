@@ -25,7 +25,8 @@ import {
   collectPending,
   isOpenPaymentNotice,
 } from "../lib/pendingPaymentsCollect.js";
-import { rankJobsForPayment, rankJobsForPaymentAsync } from "../lib/paymentJobRank.js";
+import { rankJobsForPaymentAsync } from "../lib/paymentJobRank.js";
+import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import { nameQueryMatches } from "../lib/nameAliases.js";
 import { normalizeCustomer, isVoidCustomerName } from "../lib/customers.js";
 import { lockBodyScroll } from "../lib/scrollLock.js";
@@ -37,6 +38,8 @@ import { Fld } from "./Sheet.jsx";
 import { isSuggestionSnoozed, snoozeSuggestion } from "../lib/dismissSnooze.js";
 
 const IS_TEST = typeof process !== "undefined" && process.env && process.env.NODE_ENV === "test";
+/** Stable empty rank result — new [] every memo pass retriggered setState and re-renders. */
+const EMPTY_RANKED = [];
 
 /** Snooze bucket for one payment notice — see lib/dismissSnooze.js. */
 function paymentSnoozeKey(item) {
@@ -150,6 +153,20 @@ export default function PendingPaymentPrompts() {
     setPickQuery("");
   }, [current?.id]);
 
+  // Freeze fix V486/V487: hold global prompt scanners on mount AND while a
+  // payment card is open so boot/dedupe/follow-up cannot steal Ignore/swipe.
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    holdPromptScansForMs(20_000);
+    return undefined;
+  }, []);
+  useEffect(() => {
+    if (IS_TEST || !current) return undefined;
+    holdPromptScansForMs(60_000);
+    const iv = setInterval(() => holdPromptScansForMs(60_000), 45_000);
+    return () => clearInterval(iv);
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const noticeKey = useCallback((p) => {
     if (!p) return "";
     const conf = String(p.confirmationNumber || p.ref || p.checkNumber || "").trim();
@@ -219,11 +236,14 @@ export default function PendingPaymentPrompts() {
     setSnoozing(false);
     setEditMode(false);
     setPickJobId(current.jobId || "");
-    // Prefill payer so Change/search can resolve Yosef↔Yossi without retyping.
-    const seed = String(current.fromName || current.payer || "").trim();
-    setPickQuery(current.jobId ? "" : seed);
-    // Pre-matched job: show only that row until Levi searches again.
-    setPickLocked(Boolean(current.jobId));
+    // Do NOT seed pickQuery with payer name on open (Levi 2026-09-02 freeze).
+    // Seeding forced pinnedOnly=false → full ~4k rank on every card paint while
+    // Ignore/swipe died. Payer still flows to rank via opts.fromName; Change
+    // can seed the search box when he taps it.
+    setPickQuery("");
+    // Unmatched: lock empty until Change/search — card chrome stays live.
+    // Pre-matched: show only that row until he searches again.
+    setPickLocked(true);
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const clearPending = useCallback(
@@ -557,30 +577,57 @@ export default function PendingPaymentPrompts() {
     !String(dPickQuery || "").trim() &&
     Boolean(String(pickJobId || current.jobId || "").trim());
   const syncCandidates = useMemo(() => {
-    if (!current || ackOnly) return [];
+    if (!current || ackOnly) return EMPTY_RANKED;
     const pinnedId = String(pickJobId || current.jobId || "").trim();
     if (pinnedOnly && pinnedId) {
-      const pinned = (jobs || []).find((j) => String(j.id) === pinnedId);
-      return pinned ? [{ job: pinned, score: 0 }] : [];
+      const pinned = (jobsRef.current || []).find((j) => String(j.id) === pinnedId);
+      return pinned ? [{ job: pinned, score: 0 }] : EMPTY_RANKED;
     }
+    // V486 (Claude+Codex): unmatched "Where does it go?" must NOT full-rank
+    // ~4k jobs on first paint — that stole Ignore/swipe for 3–4 min.
+    // Rank only after Change / typed search / unlocked list.
+    const wantsFullRank =
+      editMode ||
+      Boolean(String(dPickQuery || "").trim()) ||
+      (!pickLocked && !pinnedId);
+    if (!wantsFullRank) return EMPTY_RANKED;
     return null; // full rank needed — schedule below
-  }, [jobs, current, pickJobId, ackOnly, pinnedOnly]);
+    // jobs intentionally omitted — pinned lookup uses jobsRef; live jobs
+    // identity was restarting this memo on every board stream tick.
+  }, [current, pickJobId, ackOnly, pinnedOnly, editMode, dPickQuery, pickLocked]);
 
-  const [asyncCandidates, setAsyncCandidates] = useState([]);
+  const [asyncCandidates, setAsyncCandidates] = useState(EMPTY_RANKED);
   const [rankBusy, setRankBusy] = useState(false);
-  // Deferred jobs snapshot: mid-swipe board refresh must not restart a full scan.
-  const deferredJobs = useDeferredValue(jobs);
+  // Freeze the jobs list for ONE rank pass per card / search — do not depend on
+  // live `jobs` identity. During first-load the board streams in and was
+  // aborting+restarting a full scan for ~1 min (Levi 2026-09-02 freeze).
+  const rankJobsSnapRef = useRef(null);
+  const rankSnapKeyRef = useRef("");
   useEffect(() => {
     if (syncCandidates !== null) {
-      setAsyncCandidates(syncCandidates);
+      setAsyncCandidates((prev) =>
+        prev === syncCandidates || (syncCandidates.length === 0 && prev.length === 0)
+          ? prev
+          : syncCandidates
+      );
       setRankBusy(false);
       return undefined;
     }
     if (!current) {
-      setAsyncCandidates([]);
+      setAsyncCandidates((prev) => (prev.length === 0 ? prev : EMPTY_RANKED));
       setRankBusy(false);
+      rankJobsSnapRef.current = null;
+      rankSnapKeyRef.current = "";
       return undefined;
     }
+    const snapKey = `${current.id || ""}|${dPickQuery || ""}|${dAmt || ""}|${dMemo || ""}`;
+    // Take a fresh snapshot only when the card/search inputs change — not when
+    // the board refreshes underneath an open card.
+    if (rankSnapKeyRef.current !== snapKey || !rankJobsSnapRef.current) {
+      rankSnapKeyRef.current = snapKey;
+      rankJobsSnapRef.current = Array.isArray(jobs) ? jobs : [];
+    }
+    const snapJobs = rankJobsSnapRef.current || [];
     let cancelled = false;
     const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
     // Rank busy only dims the list — card chrome / Ignore / swipe stay live.
@@ -594,7 +641,7 @@ export default function PendingPaymentPrompts() {
     const pin = (ranked) => {
       const pinnedId = String(pickJobId || current.jobId || "").trim();
       if (pinnedId && !ranked.some((x) => String(x.job.id) === pinnedId)) {
-        const pinned = (deferredJobs || []).find((j) => String(j.id) === pinnedId);
+        const pinned = snapJobs.find((j) => String(j.id) === pinnedId);
         if (pinned) return [{ job: pinned, score: 0 }, ...ranked];
       }
       return ranked;
@@ -604,8 +651,8 @@ export default function PendingPaymentPrompts() {
       void (async () => {
         let ranked = [];
         try {
-          ranked = await rankJobsForPaymentAsync(deferredJobs, opts, 12, {
-            chunkSize: 180,
+          ranked = await rankJobsForPaymentAsync(snapJobs, opts, 12, {
+            chunkSize: 32,
             signal: ac?.signal,
             onPartial: (partial) => {
               if (cancelled) return;
@@ -613,8 +660,9 @@ export default function PendingPaymentPrompts() {
             },
           });
         } catch {
+          // Never fall back to sync full-board rank (freeze landmine).
           if (cancelled) return;
-          ranked = rankJobsForPayment(deferredJobs, opts);
+          ranked = [];
         }
         if (cancelled) return;
         ranked = pin(ranked);
@@ -632,16 +680,16 @@ export default function PendingPaymentPrompts() {
       raf = requestAnimationFrame(() => {
         raf = requestAnimationFrame(() => {
           if (typeof requestIdleCallback === "function") {
-            idleId = requestIdleCallback(start, { timeout: 1200 });
+            idleId = requestIdleCallback(start, { timeout: 400 });
           } else {
-            t = setTimeout(start, 48);
+            t = setTimeout(start, 32);
           }
         });
       });
     } else if (typeof requestIdleCallback === "function") {
-      idleId = requestIdleCallback(start, { timeout: 1200 });
+      idleId = requestIdleCallback(start, { timeout: 400 });
     } else {
-      t = setTimeout(start, 48);
+      t = setTimeout(start, 32);
     }
     return () => {
       cancelled = true;
@@ -654,7 +702,9 @@ export default function PendingPaymentPrompts() {
       if (idleId && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
       if (t) clearTimeout(t);
     };
-  }, [syncCandidates, deferredJobs, current, dAmt, dMemo, dPickQuery, pickJobId]);
+    // intentionally NOT depending on `jobs` — snapshot above freezes the board
+    // for this pass so boot streaming cannot restart-storm the ranker.
+  }, [syncCandidates, current, dAmt, dMemo, dPickQuery, pickJobId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const matchCandidates = syncCandidates !== null ? syncCandidates : asyncCandidates;
 

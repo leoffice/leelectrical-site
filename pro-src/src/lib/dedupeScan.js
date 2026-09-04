@@ -98,12 +98,34 @@ function noFromGroup(group) {
 }
 
 /**
- * Run the daily scan. Records metadata once per day; always returns current
- * first findings for prompts.
+ * Run the daily scan.
+ *
+ * CRITICAL (Levi 2026-09-02 freeze): previously ALWAYS ran countMergePairs +
+ * findMergeSuggestion (~700ms Mac / multi-second phone with localStorage in an
+ * O(n²) loop) on every app open — even when the day gate said "not due". That
+ * owned the main thread while "Where does it go?" / Unsent cards were on
+ * screen. Expensive work now runs ONLY when scanDue() is true (once/day).
  */
 export function runDailyDedupeScan(jobs, now = Date.now()) {
   const day = todayKey(new Date(now));
   const due = scanDue(now);
+
+  if (!due) {
+    return {
+      day,
+      scannedAt: now,
+      due: false,
+      ran: false,
+      customerCount: 0,
+      invoiceCount: 0,
+      merge: null,
+      invoice: null,
+      mergePairId: null,
+      invoicePairId: null,
+      skipped: "not-due",
+    };
+  }
+
   const customerCount = countMergePairs(jobs);
   const invoiceCount = countInvoiceDupes(jobs);
   const merge = findMergeSuggestion(jobs);
@@ -112,8 +134,8 @@ export function runDailyDedupeScan(jobs, now = Date.now()) {
   const result = {
     day,
     scannedAt: now,
-    due,
-    ran: false,
+    due: true,
+    ran: true,
     customerCount,
     invoiceCount,
     merge,
@@ -122,16 +144,13 @@ export function runDailyDedupeScan(jobs, now = Date.now()) {
     invoicePairId: invoice ? invoice.id : null,
   };
 
-  if (due) {
-    saveScanMeta({
-      day,
-      scannedAt: now,
-      customerCount,
-      invoiceCount,
-      hadFindings: customerCount > 0 || invoiceCount > 0,
-    });
-    result.ran = true;
-  }
+  saveScanMeta({
+    day,
+    scannedAt: now,
+    customerCount,
+    invoiceCount,
+    hadFindings: customerCount > 0 || invoiceCount > 0,
+  });
 
   return result;
 }

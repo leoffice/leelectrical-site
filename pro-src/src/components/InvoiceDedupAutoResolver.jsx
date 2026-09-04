@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 import { useStoreData } from "../state/store.jsx";
 import { dismissInvoicePair, planExactInvoiceAutoDedup } from "../lib/invoiceDedup.js";
+import { anySheetOpen } from "../lib/sheetRegistry.js";
 
 export default function InvoiceDedupAutoResolver() {
   const { jobs, loading, patchAndSave } = useStoreData();
@@ -9,6 +10,8 @@ export default function InvoiceDedupAutoResolver() {
 
   useEffect(() => {
     if (loading) return;
+    // Skip while a payment/reminder card owns the screen (Levi 2026-09-04).
+    if (anySheetOpen()) return;
     const actions = planExactInvoiceAutoDedup(jobs);
     for (const act of actions) {
       const key = act.invoiceNo + "|" + act.dropId;

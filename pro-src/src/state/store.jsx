@@ -24,7 +24,7 @@ import { calendarServiceLocation } from "../lib/customerSync.js";
 import { evStart, fmt$, parseAmount, todayStr } from "../lib/format.js";
 import { normalizePayments } from "../lib/payments.js";
 import { unhandledCount } from "../lib/sas.js";
-import { subscribePromptScan, requestScan } from "../lib/promptScanner.js";
+import { subscribePromptScan, requestScan, holdPromptScansForMs } from "../lib/promptScanner.js";
 import { customerSyncPayload, qboCustomerToJobPatch } from "../lib/customerSync.js";
 import { customerQboJobPatch } from "../lib/customerQboLink.js";
 import {
@@ -528,9 +528,10 @@ export function StoreProvider({ children }) {
         showToast("Daily dedupe scan — " + parts.join(", "));
       }
     };
-    // Wait well past first paint + reminder cards (phone boot pile-up window).
+    // V486: wait past payment-only boot (4s) AND heavy scanners (25s) so
+    // daily dedupe never piles onto "Where does it go?" Ignore/swipe.
     // No rIC timeout — that forced the scan onto a busy main thread.
-    const t = setTimeout(run, 12_000);
+    const t = setTimeout(run, 30_000);
     return () => {
       cancelled = true;
       clearTimeout(t);
@@ -1612,6 +1613,12 @@ export function StoreProvider({ children }) {
       startTransition(() => setReminderBadge(snap.count || 0));
     });
   }, []);
+  // Arm boot hold once — first jobs paint must not kick a 4k reminder scan.
+  // V486: 25s so payment card (4s) stays alone before reminder/dedupe scans.
+  useEffect(() => {
+    holdPromptScansForMs(25_000);
+  }, []);
+
   useEffect(() => {
     requestScan({
       events,
