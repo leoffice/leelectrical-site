@@ -62,6 +62,7 @@ import InvoiceDedupAutoResolver from "./components/InvoiceDedupAutoResolver.jsx"
 import FollowUpPrompts from "./components/FollowUpPrompts.jsx";
 import EmailInsightPrompts from "./components/EmailInsightPrompts.jsx";
 import PendingPaymentPrompts from "./components/PendingPaymentPrompts.jsx";
+import NotificationRail from "./components/NotificationRail.jsx";
 import DocChangeApprovalPrompts from "./components/DocChangeApprovalPrompts.jsx";
 import { LiveEditProvider } from "./components/LiveEditProvider.jsx";
 import LiveEditBar from "./components/LiveEditBar.jsx";
@@ -301,9 +302,12 @@ export default function App() {
     }
     let cancelled = false;
     let unsub = null;
+    // Payment + follow-up/email cards park in the left notification rail now
+    // (Levi 2026-09-08) — they no longer steal Ignore/swipe, so heavy mounts
+    // can arm quickly instead of waiting 25s.
     const tPay = setTimeout(() => {
       if (!cancelled) setBootPayments(true);
-    }, 4_000);
+    }, 400);
     const armHeavy = () => {
       if (cancelled) return;
       if (anySheetOpen()) {
@@ -320,7 +324,7 @@ export default function App() {
       }
       setBootHeavy(true);
     };
-    const tHeavy = setTimeout(armHeavy, 25_000);
+    const tHeavy = setTimeout(armHeavy, 800);
     return () => {
       cancelled = true;
       clearTimeout(tPay);
@@ -425,6 +429,7 @@ export default function App() {
         <div className="px-2 mb-3">
           <SyncChip />
         </div>
+        <NotificationRail />
         {navItems.map((t) => (
           <Tab key={t.to} t={t} sidebar />
         ))}
@@ -619,6 +624,14 @@ export default function App() {
           </div>
         </nav>
 
+        {/* Mobile: notifications stay on a left strip so they never cover the page. */}
+        <div
+          className="lg:hidden fixed left-2 top-16 z-[45] w-[min(92vw,20rem)] max-h-[70vh] overflow-y-auto"
+          data-testid="notification-rail-mobile"
+        >
+          <NotificationRail compact />
+        </div>
+
         {moreOpen ? (
           <Sheet title="More" onClose={() => setMoreOpen(false)}>
             <div data-testid="nav-more-sheet">
@@ -628,6 +641,9 @@ export default function App() {
                   QuickBooks
                 </p>
                 <SyncChip />
+              </div>
+              <div className="mb-3">
+                <NotificationRail compact />
               </div>
               {overflowTabs.map((t) => (
                 <MoreNavOpt

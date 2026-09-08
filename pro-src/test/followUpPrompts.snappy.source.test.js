@@ -7,10 +7,11 @@ import { fileURLToPath } from "url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("FollowUp / Unsent reminder snappy during board load", () => {
-  it("registers open reminder as a sheet before paint", () => {
+  it("parks reminders in the left notification rail (no covering sheet lock)", () => {
     const src = readFileSync(join(root, "src/components/FollowUpPrompts.jsx"), "utf8");
-    expect(src).toMatch(/registerSheet/);
-    expect(src).toMatch(/useLayoutEffect/);
+    expect(src).toMatch(/setNotificationBucket/);
+    expect(src).toMatch(/subscribeNotificationOpen/);
+    expect(src).not.toMatch(/registerSheet/);
     expect(src).toMatch(/useDeferredValue\(jobs\)/);
     expect(src).toMatch(/useDeferredValue\(events\)/);
   });

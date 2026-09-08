@@ -5,7 +5,6 @@ import React, {
   useCallback,
   useDeferredValue,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,13 +28,16 @@ import { rankJobsForPaymentAsync } from "../lib/paymentJobRank.js";
 import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import { nameQueryMatches } from "../lib/nameAliases.js";
 import { normalizeCustomer, isVoidCustomerName } from "../lib/customers.js";
-import { lockBodyScroll } from "../lib/scrollLock.js";
-import { registerSheet } from "../lib/sheetRegistry.js";
 import { hapticTap } from "../lib/tapFeedback.js";
 import PaymentImageZoom from "./PaymentImageZoom.jsx";
 import DismissSnoozePanel from "./DismissSnoozePanel.jsx";
 import { Fld } from "./Sheet.jsx";
 import { isSuggestionSnoozed, snoozeSuggestion } from "../lib/dismissSnooze.js";
+import {
+  clearNotificationOpen,
+  setNotificationBucket,
+  subscribeNotificationOpen,
+} from "../lib/notificationRail.js";
 
 const IS_TEST = typeof process !== "undefined" && process.env && process.env.NODE_ENV === "test";
 /** Stable empty rank result — new [] every memo pass retriggered setState and re-renders. */
@@ -46,27 +48,52 @@ function paymentSnoozeKey(item) {
   return "payment:" + String(item?.id || "");
 }
 
-/** Clear pendingZelle/Check on every job that still carries this notice id/conf. */
+/**
+ * Clear pendingZelle/Check on every job that still carries this notice id/conf.
+ *
+ * SNAPPY 2026-09-08 (Levi lockout): never walk ~4k jobs + patchJob on the click
+ * that closes Ignore / Not now / Got it — that froze the whole sheet. Fast-path
+ * the known jobId immediately; sweep the rest in idle chunks after paint.
+ */
 function clearNoticeFromAllJobs(jobs, item, patchJob) {
   if (!item || !patchJob) return;
   const conf = String(item.confirmationNumber || item.ref || item.checkNumber || "").trim();
   const nid = String(item.id || "").trim();
-  for (const j of jobs || []) {
-    for (const key of ["pendingZellePayment", "pendingCheckPayment"]) {
-      const p = j?.[key];
-      if (!p || typeof p !== "object") continue;
-      const pConf = String(p.confirmationNumber || p.ref || p.checkNumber || "").trim();
-      const pId = String(p.id || "").trim();
-      if ((nid && pId === nid) || (conf && pConf === conf)) {
-        patchJob(j.id, { [key]: null });
-      }
-    }
-  }
-  // Always null the original jobId even if jobs list is stale.
+  const matches = (p) => {
+    if (!p || typeof p !== "object") return false;
+    const pConf = String(p.confirmationNumber || p.ref || p.checkNumber || "").trim();
+    const pId = String(p.id || "").trim();
+    return (nid && pId === nid) || (conf && pConf === conf);
+  };
+  // Always null the original jobId first (cheap, unblocks UI).
   if (item.jobId) {
     const key = item.kind === "zelle" ? "pendingZellePayment" : "pendingCheckPayment";
     patchJob(item.jobId, { [key]: null });
   }
+  const list = Array.isArray(jobs) ? jobs : [];
+  if (!list.length) return;
+  const sweep = (from = 0) => {
+    const end = Math.min(from + 48, list.length);
+    for (let i = from; i < end; i++) {
+      const j = list[i];
+      if (!j || String(j.id) === String(item.jobId || "")) continue;
+      for (const key of ["pendingZellePayment", "pendingCheckPayment"]) {
+        if (matches(j?.[key])) patchJob(j.id, { [key]: null });
+      }
+    }
+    if (end < list.length) {
+      const schedule =
+        typeof requestIdleCallback === "function"
+          ? (fn) => requestIdleCallback(() => fn(), { timeout: 200 })
+          : (fn) => setTimeout(fn, 0);
+      schedule(() => sweep(end));
+    }
+  };
+  const schedule =
+    typeof requestIdleCallback === "function"
+      ? (fn) => requestIdleCallback(() => fn(), { timeout: 120 })
+      : (fn) => setTimeout(fn, 0);
+  schedule(() => sweep(0));
 }
 
 export default function PendingPaymentPrompts() {
@@ -212,15 +239,54 @@ export default function PendingPaymentPrompts() {
     });
   }, [jobs, systemItems, closedKeys, noticeKey]);
 
+  // Park payments in the left Transaction input counter — never auto-popup
+  // a full-screen blocker (Levi 2026-09-08 lockout).
   useEffect(() => {
-    // Show the notice as soon as it exists — even while jobs are still loading
-    // in the background (Levi: swipe must work the moment "Where does it go?"
-    // appears). Matches fill in as the board arrives; do not wait on loading.
-    if (current) {
-      // Keep current if still in queue
-      if (queue.some((q) => q.id === current.id)) return;
-    }
-    setCurrent(queue[0] || null);
+    if (IS_TEST) return undefined;
+    setNotificationBucket(
+      "transaction",
+      queue.map((p) => {
+        const amt = String(p.amount || p.extracted?.amount || "").trim();
+        const who = String(p.fromName || p.payer || p.customer || "").trim();
+        const conf = String(p.confirmationNumber || p.ref || p.checkNumber || "").trim();
+        return {
+          id: String(p.id),
+          title:
+            p.kind === "zelle"
+              ? amt
+                ? `Zelle ${amt.startsWith("$") ? amt : "$" + amt}`
+                : "Zelle payment"
+              : amt
+                ? `Check ${amt.startsWith("$") ? amt : "$" + amt}`
+                : "Payment to match",
+          subtitle: [who, conf].filter(Boolean).join(" · ") || "Where does it go?",
+          meta: { kind: p.kind || "payment" },
+        };
+      })
+    );
+    return undefined;
+  }, [queue]);
+
+  // Open only when Levi taps an item in the left notification bar.
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    return subscribeNotificationOpen((req) => {
+      if (!req || req.bucket !== "transaction") return;
+      const hit = queue.find((q) => String(q.id) === String(req.id));
+      if (hit) setCurrent(hit);
+      else {
+        setCurrent(null);
+        clearNotificationOpen();
+      }
+    });
+  }, [queue]);
+
+  useEffect(() => {
+    // Keep current if still in queue; otherwise drop (rail stays the source of open).
+    if (!current) return;
+    if (queue.some((q) => q.id === current.id)) return;
+    setCurrent(null);
+    clearNotificationOpen();
   }, [queue]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Prefill fields when the card opens.
@@ -254,9 +320,10 @@ export default function PendingPaymentPrompts() {
       // Approve counts as done so reassignment + save cannot bounce back (Levi 2026-08-05 Sima).
       const done = status === "acked" || status === "dismissed" || status === "approved";
       const conf = String(item.confirmationNumber || item.ref || item.checkNumber || "").trim();
+      // SNAPPY: never sync-sweep jobs on the dismiss click — schedule after paint.
       if (done) {
-        // Null on *every* job that still has this notice — Sima reassign left a copy on Marozov.
-        clearNoticeFromAllJobs(jobs, item, patchJob);
+        const jobsSnap = Array.isArray(jobs) ? jobs : [];
+        Promise.resolve().then(() => clearNoticeFromAllJobs(jobsSnap, item, patchJob));
       } else if (item.jobId) {
         const key = item.kind === "zelle" ? "pendingZellePayment" : "pendingCheckPayment";
         patchJob(item.jobId, {
@@ -456,12 +523,17 @@ export default function PendingPaymentPrompts() {
     [busy, jobs, createJob, amt, current, showToast, enqueue]
   );
 
+  const closeCard = useCallback(() => {
+    setCurrent(null);
+    setSnoozing(false);
+    clearNotificationOpen();
+  }, []);
+
   const onGotIt = () => {
     if (!current) return;
     tapFeedback();
     const item = current;
-    setCurrent(null);
-    setSnoozing(false);
+    closeCard();
     showToast("Got it — payment notice closed");
     // SNAPPY: close first; persist in background (was awaiting clearPending ~tens of sec).
     void clearPending(item, "acked");
@@ -471,8 +543,7 @@ export default function PendingPaymentPrompts() {
     if (!current) return;
     tapFeedback();
     const item = current;
-    setCurrent(null);
-    setSnoozing(false);
+    closeCard();
     showToast("Ignored — already handled / not dealing with it now");
     void clearPending(item, "dismissed");
   };
@@ -481,8 +552,7 @@ export default function PendingPaymentPrompts() {
   const onSnooze = (minutes) => {
     if (!current) return;
     snoozeSuggestion(paymentSnoozeKey(current), minutes);
-    setSnoozing(false);
-    setCurrent(null);
+    closeCard();
     showToast("OK — I'll bring this payment back up later");
   };
 
@@ -839,20 +909,8 @@ export default function PendingPaymentPrompts() {
     );
   };
 
-  // Freeze the jobs list behind the card so swipe goes to the notice, not the board.
-  // Keep the lock while the card is open even if a long jobs refresh sets loading
-  // (otherwise the card unmounts mid-tap and feels stuck — Levi 2026-09-01).
-  useEffect(() => {
-    if (IS_TEST || !current) return undefined;
-    return lockBodyScroll();
-  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Register as an open sheet *before paint* so jobs apply goes through
-  // startTransition (anySheetOpen) instead of freezing this card mid-swipe.
-  useLayoutEffect(() => {
-    if (IS_TEST || !current) return undefined;
-    return registerSheet();
-  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // No body scroll lock / no covering-sheet registry — left dock must never
+  // freeze the rest of the app (Levi 2026-09-08).
 
   if (IS_TEST || !current) return null;
 
@@ -900,23 +958,19 @@ export default function PendingPaymentPrompts() {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/40 p-3"
+      className="fixed z-[65] left-2 right-2 lg:right-auto lg:left-[calc(16rem+0.75rem)] top-[4.5rem] lg:top-20 w-[min(100vw-1rem,28rem)] max-h-[min(82vh,40rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white shadow-2xl border border-slate-200 pointer-events-auto"
       data-testid="pending-payment-prompt"
-      data-sheet="pending-payment"
+      data-prompt-dock="rail"
       role="dialog"
-      aria-modal="true"
+      aria-modal="false"
       aria-label={title}
+      style={{
+        WebkitOverflowScrolling: "touch",
+        touchAction: "pan-y",
+        willChange: "scroll-position",
+      }}
     >
-      <div
-        className="w-full max-w-md max-h-[92vh] overflow-y-auto overscroll-contain rounded-2xl bg-white shadow-xl border border-slate-200"
-        style={{
-          WebkitOverflowScrolling: "touch",
-          touchAction: "pan-y",
-          // Keep scroll handlers on their own compositor layer while the board
-          // ranks / refreshes underneath.
-          willChange: "scroll-position",
-        }}
-      >
+      <div className="w-full">
         <div className="px-4 pt-4 pb-2 border-b border-slate-100">
           <button
             type="button"

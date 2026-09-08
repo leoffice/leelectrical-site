@@ -4,7 +4,6 @@ import React, {
   useCallback,
   useDeferredValue,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -76,8 +75,13 @@ import {
 } from "../lib/followUpStatus.js";
 import VerifyReminderButton from "./VerifyReminderButton.jsx";
 import UnsentDocActions from "./UnsentDocActions.jsx";
-import { isScreenCovered, registerSheet } from "../lib/sheetRegistry.js";
+import { isScreenCovered } from "../lib/sheetRegistry.js";
 import { requestScan, subscribePromptScan } from "../lib/promptScanner.js";
+import {
+  clearNotificationOpen,
+  setNotificationBucket,
+  subscribeNotificationOpen,
+} from "../lib/notificationRail.js";
 
 function SmartFollowUpActions({
   event,
@@ -505,18 +509,22 @@ function MustTodayNudgeSheet({ event, state: st, job, queue, onClose, onDone, on
   };
 
   const snooze = (minutes) => {
-    scheduleReminderSnooze(event.id, minutes, new Date(), event);
-    showToast("OK — I'll ping you again in " + formatSnoozeDuration(minutes));
     onSnooze && onSnooze();
     onDone();
     onClose();
+    showToast("OK — I'll ping you again in " + formatSnoozeDuration(minutes));
+    void Promise.resolve().then(() =>
+      scheduleReminderSnooze(event.id, minutes, new Date(), event)
+    );
   };
 
   const pushTomorrow = () => {
-    scheduleNextBusinessDayReminder(event.id, st.note, todayStr(), event);
-    showToast("Moved to next business day");
     onDone();
     onClose();
+    showToast("Moved to next business day");
+    void Promise.resolve().then(() =>
+      scheduleNextBusinessDayReminder(event.id, st.note, todayStr(), event)
+    );
   };
 
   return (
@@ -623,17 +631,19 @@ function ScheduledReminderSheet({
   };
 
   const snooze = (minutes) => {
-    scheduleReminderSnooze(event.id, minutes, new Date(), event);
-    showToast("Snoozed for " + formatSnoozeDuration(minutes));
     onSnooze && onSnooze();
     onDone();
     onClose();
+    showToast("Snoozed for " + formatSnoozeDuration(minutes));
+    void Promise.resolve().then(() =>
+      scheduleReminderSnooze(event.id, minutes, new Date(), event)
+    );
   };
 
   const dismiss = () => {
-    dismissEventReminders(event.id, { event });
     onDone();
     onClose();
+    void Promise.resolve().then(() => dismissEventReminders(event.id, { event }));
   };
 
   const setNewReminder = () => {
@@ -1043,24 +1053,31 @@ function ServiceCallSheet({
     });
   };
 
+  // SNAPPY 2026-09-08: close the sheet BEFORE any persist — Levi got locked when
+  // Don't remind / Remind me later ran localStorage + queue advance under the overlay.
   const skip = () => {
-    patchEventState(event.id, { handledAt: Date.now() });
     onDone();
     onClose();
+    showToast("Skipped");
+    void Promise.resolve().then(() => patchEventState(event.id, { handledAt: Date.now() }));
   };
 
   const noReminders = () => {
-    dismissEventReminders(event.id, { noReminders: true, event });
-    showToast("OK — won't ask about this one again");
     onDone();
     onClose();
+    showToast("OK — won't ask about this one again");
+    void Promise.resolve().then(() =>
+      dismissEventReminders(event.id, { noReminders: true, event })
+    );
   };
 
   const snooze = (minutes) => {
-    scheduleReminderSnooze(event.id, minutes, new Date(), event);
-    showToast("OK — back in " + formatSnoozeDuration(minutes));
     onDone();
     onClose();
+    showToast("OK — back in " + formatSnoozeDuration(minutes));
+    void Promise.resolve().then(() =>
+      scheduleReminderSnooze(event.id, minutes, new Date(), event)
+    );
   };
 
   return (
@@ -1318,11 +1335,57 @@ export default function FollowUpPrompts() {
   const notifyDueItemRef = useRef(notifyDueItem);
   notifyDueItemRef.current = notifyDueItem;
 
-  // Register *before paint* so the scanner + jobs apply pause while a card is open.
-  useLayoutEffect(() => {
-    if (IS_TEST || !current) return undefined;
-    return registerSheet();
-  }, [current && itemKey(current)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // No covering-sheet registry for rail docks — page must stay usable.
+
+  // Publish follow-ups to the left To-do counter (Levi 2026-09-08).
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    setNotificationBucket(
+      "todo",
+      (queue || [])
+        .filter((x) => x && x.kind !== "overflow")
+        .map((x) => {
+          const id = itemKey(x);
+          const kindLabel =
+            x.kind === "must_today_nudge"
+              ? "Must-do today"
+              : x.kind === "scheduled_reminder"
+                ? "Reminder"
+                : x.kind === "inspection"
+                  ? "Inspection"
+                  : x.kind === "unsent_doc"
+                    ? "Unsent " + (x.docKind === "invoice" ? "invoice" : "estimate")
+                    : "Follow-up";
+          return {
+            id,
+            title: kindLabel,
+            subtitle:
+              x.event?.summary ||
+              x.job?.customer ||
+              x.state?.note ||
+              x.state?.nudge ||
+              "",
+          };
+        })
+    );
+    return undefined;
+  }, [queue]);
+
+  // Open a to-do only when Levi taps it in the left bar.
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    return subscribeNotificationOpen((req) => {
+      if (!req || req.bucket !== "todo") return;
+      const hit = (queue || []).find((x) => itemKey(x) === String(req.id));
+      if (hit) {
+        setHiddenForNav(false);
+        setCurrent(hit);
+      } else {
+        setCurrent(null);
+        clearNotificationOpen();
+      }
+    });
+  }, [queue]);
 
   // Adopt scanner snapshots — never call buildPromptQueue inside this component.
   useEffect(() => {
@@ -1333,7 +1396,12 @@ export default function FollowUpPrompts() {
       const q = filterDismissed(snap.queue || [], dismissedRef.current);
       startTransition(() => {
         setQueue(q);
-        setCurrent((c) => c || (hasBlockingActionSheet() ? null : q[0] || null));
+        // Do NOT auto-open — park in the left To-do rail (Levi 2026-09-08).
+        setCurrent((c) => {
+          if (!c) return null;
+          const still = q.find((x) => itemKey(x) === itemKey(c));
+          return still || null;
+        });
       });
       if (q.length && !sessionAlreadyPrompted()) markSessionPrompted();
       const dueNow = q.filter(
@@ -1409,10 +1477,15 @@ export default function FollowUpPrompts() {
     if (advancingRef.current) return;
     advancingRef.current = true;
     setSubSheet(null);
+    clearNotificationOpen();
     setQueue((q) => {
-      const closed = q[0] || current;
-      // One at a time: close this card, then (optionally) show the next alone.
-      return takeNext(q.slice(1), closed, { showNext: true });
+      const closed = current || q[0];
+      // Close this card — next one stays in the left To-do rail (no auto-popup).
+      return takeNext(
+        q.filter((x) => itemKey(x) !== itemKey(closed)),
+        closed,
+        { showNext: false }
+      );
     });
     queueMicrotask(() => {
       advancingRef.current = false;
@@ -1425,6 +1498,7 @@ export default function FollowUpPrompts() {
     setQueue([]);
     setSubSheet(null);
     setHiddenForNav(false);
+    clearNotificationOpen();
   }, []);
 
   if ((hiddenForNav || shouldSuppressPrompts() || isRemindersPaused()) && !subSheet) return null;

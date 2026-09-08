@@ -36,11 +36,27 @@ import { shouldSuppressPrompts, beginPromptWorkPause } from "../lib/followUpRemi
 import { isScreenCovered, subscribeSheets } from "../lib/sheetRegistry.js";
 import { findEventForInsight, stashCalendarPick } from "../lib/calendarNavigate.js";
 import { evStart } from "../lib/format.js";
+import {
+  clearNotificationOpen,
+  setNotificationBucket,
+  subscribeNotificationOpen,
+} from "../lib/notificationRail.js";
 
 const IS_TEST = import.meta.env.MODE === "test" || !!import.meta.env.VITEST;
 const SESSION_KEY = "lepro_email_insight_session";
 /** Per app-open: how many calendar auto-applies already ran this session (paperwork only). */
 let autoApplyCalendarCount = 0;
+/** Test-only: allow Edit-first / Approve card UI without enabling background auto-apply. */
+let forceSurfaceInTest = false;
+export function __forceEmailInsightSurfaceForTest(on = true) {
+  forceSurfaceInTest = !!on;
+}
+function skipBackgroundInTest() {
+  return IS_TEST && !forceSurfaceInTest;
+}
+function skipSurfaceInTest() {
+  return IS_TEST && !forceSurfaceInTest;
+}
 
 function markSessionSeen() {
   try {
@@ -118,28 +134,134 @@ function InsightWhenBlock({ insight, event }) {
   );
 }
 
-function ActionToggles({ actions, selected, onToggle }) {
-  if (!actions?.length) return null;
+/** Only optional surface toggles (invite). Calendar / reminders / paperwork run on Approve. */
+function ActionToggles({ actions, selected, onToggle, scheduleable }) {
+  const visible = (actions || []).filter((a) => a && a.surface === true);
   return (
     <div className="space-y-2 mb-4" data-testid="email-insight-actions">
-      <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">I'll do this</div>
-      {actions.map((a) => (
-        <label
-          key={a.key}
-          className={`flex items-start gap-2 text-sm rounded-lg border px-3 py-2 cursor-pointer ${
-            selected.has(a.key) ? "border-brand/30 bg-brand-soft/40" : "border-slate-200 bg-white"
-          } ${a.enabled === false ? "opacity-50" : ""}`}
-        >
-          <input
-            type="checkbox"
-            className="mt-0.5"
-            checked={selected.has(a.key)}
-            disabled={a.enabled === false}
-            onChange={() => onToggle(a.key)}
-          />
-          <span>{a.label}</span>
-        </label>
-      ))}
+      {scheduleable ? (
+        <p className="text-xs text-slate-500 leading-snug" data-testid="email-insight-approve-summary">
+          Approve adds the calendar appointment, day/hour reminders, and paperwork — no second card.
+        </p>
+      ) : null}
+      {visible.length ? (
+        <>
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Optional</div>
+          {visible.map((a) => (
+            <label
+              key={a.key}
+              className={`flex items-start gap-2 text-sm rounded-lg border px-3 py-2 cursor-pointer ${
+                selected.has(a.key) ? "border-brand/30 bg-brand-soft/40" : "border-slate-200 bg-white"
+              } ${a.enabled === false ? "opacity-50" : ""}`}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={selected.has(a.key)}
+                disabled={a.enabled === false}
+                onChange={() => onToggle(a.key)}
+              />
+              <span>{a.label}</span>
+            </label>
+          ))}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function VerifyPoints({ insight }) {
+  const ev = insight?.matchEvidence || {};
+  const points = Number(insight?.matchPoints) || (ev.address ? 1 : 0) + (ev.identity ? 1 : 0) + (ev.document ? 1 : 0);
+  const Chip = ({ ok, label }) => (
+    <span
+      className={
+        "text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full border " +
+        (ok
+          ? "text-emerald-800 bg-emerald-50 border-emerald-200"
+          : "text-slate-500 bg-slate-50 border-slate-200")
+      }
+    >
+      {ok ? "✓" : "·"} {label}
+    </span>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 mb-2" data-testid="email-insight-verify-points">
+      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1">
+        {points}/3 checks
+      </span>
+      <Chip ok={!!ev.address} label="Address" />
+      <Chip ok={!!ev.identity} label="Name / email" />
+      <Chip ok={!!ev.document} label="Case / invoice" />
+    </div>
+  );
+}
+
+function JobPickPanel({ jobs, currentJobId, query, onQuery, onPick, onClose }) {
+  const q = String(query || "").trim().toLowerCase();
+  const list = (jobs || [])
+    .filter((j) => j && !j._archived && !j._deleted)
+    .filter((j) => {
+      if (!q) return true;
+      const caseNo = j.conedCaseNumber || j?.paperwork?.coned?.caseNumber || "";
+      const blob = [
+        j.customer,
+        j.businessName,
+        j.serviceAddress,
+        j.address,
+        j.email,
+        j.invoiceNo,
+        j.estimateNo,
+        caseNo,
+        j.id,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return blob.includes(q);
+    })
+    .slice(0, 12);
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3 mb-3" data-testid="email-insight-job-picker">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Choose customer / job</div>
+        <button type="button" className="text-xs text-slate-500 underline" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+      <input
+        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm mb-2"
+        placeholder="Search name, address, email, invoice…"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        data-testid="email-insight-job-search"
+        autoFocus
+      />
+      <div className="max-h-48 overflow-y-auto space-y-1">
+        {list.length ? (
+          list.map((j) => (
+            <button
+              key={j.id}
+              type="button"
+              className={
+                "w-full text-left rounded-lg border px-3 py-2 " +
+                (String(j.id) === String(currentJobId)
+                  ? "border-brand/40 bg-brand-soft/30"
+                  : "border-slate-100 bg-slate-50 hover:bg-white")
+              }
+              onClick={() => onPick(j)}
+              data-testid={"email-insight-job-option-" + j.id}
+            >
+              <div className="font-semibold text-sm text-slate-900 truncate">{j.customer || j.businessName || "Job"}</div>
+              <div className="text-xs text-slate-500 truncate">
+                {j.serviceAddress || j.address || j.email || j.id}
+              </div>
+            </button>
+          ))
+        ) : (
+          <p className="text-xs text-slate-500 py-2">No jobs match that search.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -147,12 +269,14 @@ function ActionToggles({ actions, selected, onToggle }) {
 function EmailInsightSheet({
   insight,
   job,
+  jobs,
   hasExistingAppointment,
   onApprove,
   onEdit,
   onIgnore,
   onIgnoreAndCancel,
   onOpenJob,
+  onPickJob,
 }) {
   const [selected, setSelected] = useState(() => {
     const s = new Set();
@@ -161,6 +285,8 @@ function EmailInsightSheet({
     }
     return s;
   });
+  const [picking, setPicking] = useState(false);
+  const [pickQuery, setPickQuery] = useState("");
 
   const toggle = (key) => {
     setSelected((prev) => {
@@ -172,9 +298,24 @@ function EmailInsightSheet({
   };
 
   const isCancelled = (insight?.outcome || "") === "cancelled";
+  const scheduleable = (insight?.proposedActions || []).some((a) => a.key === "calendar");
+
+  const approveKeys = () => {
+    // Always include default-on actions; optional surface toggles follow the checkbox.
+    const keys = new Set();
+    for (const a of insight?.proposedActions || []) {
+      if (a.defaultOn !== false && a.enabled !== false) keys.add(a.key);
+    }
+    for (const k of selected) keys.add(k);
+    // Unchecked optional (invite) must stay off.
+    for (const a of insight?.proposedActions || []) {
+      if (a.surface === true && !selected.has(a.key)) keys.delete(a.key);
+    }
+    return [...keys];
+  };
 
   return (
-    <PromptSurface title="Email understood" onClose={onIgnore} testId="email-insight-sheet">
+    <PromptSurface title="Inspection from email" onClose={onIgnore} testId="email-insight-sheet">
       <SourceBadge insight={insight} />
       <InsightWhenBlock insight={insight} />
       <div className="rounded-xl border border-purple-200 bg-purple-50/80 px-3 py-3 mb-3">
@@ -185,6 +326,7 @@ function EmailInsightSheet({
           </span>
         </div>
         <p className="text-sm text-purple-900/90 mb-1">{insight?.lead}</p>
+        <VerifyPoints insight={insight} />
         {insight?.skipReason === "missing_from_calendar" ? (
           <p className="text-xs font-semibold text-amber-800 mt-1">
             Email says this appointment is set, but it is not on your calendar yet — approve to add it.
@@ -202,20 +344,56 @@ function EmailInsightSheet({
         ) : null}
       </div>
 
-      {insight?.emailSnippet ? (
-        <p className="text-xs text-slate-500 bg-slate-50 border border-slate-100 rounded-lg p-2 mb-3 whitespace-pre-wrap max-h-24 overflow-y-auto">
-          {insight.emailSnippet}
-        </p>
+      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 mb-3" data-testid="email-insight-customer">
+        <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Customer</div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 truncate">
+              {job?.customer || job?.businessName || "Not matched yet — pick one"}
+            </div>
+            <div className="text-xs text-slate-500 truncate">
+              {job?.serviceAddress || job?.address || job?.email || insight?.address || ""}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 text-xs font-semibold text-brand underline"
+            onClick={() => setPicking((v) => !v)}
+            data-testid="email-insight-change-customer"
+          >
+            {job?.id ? "Change" : "Choose"}
+          </button>
+        </div>
+      </div>
+
+      {picking ? (
+        <JobPickPanel
+          jobs={jobs}
+          currentJobId={job?.id}
+          query={pickQuery}
+          onQuery={setPickQuery}
+          onClose={() => setPicking(false)}
+          onPick={(j) => {
+            onPickJob?.(j);
+            setPicking(false);
+            setPickQuery("");
+          }}
+        />
       ) : null}
 
-      <ActionToggles actions={insight?.proposedActions} selected={selected} onToggle={toggle} />
+      <ActionToggles
+        actions={insight?.proposedActions}
+        selected={selected}
+        onToggle={toggle}
+        scheduleable={scheduleable}
+      />
 
       {!isCancelled ? (
         <Opt
           icon="✅"
           title="Approve"
-          note="Apply the checked actions — only then is a new appointment created"
-          onClick={() => onApprove([...selected])}
+          note="Adds the appointment — customer email invite only if you checked it"
+          onClick={() => onApprove(approveKeys())}
           testId="email-insight-approve"
         />
       ) : null}
@@ -231,17 +409,15 @@ function EmailInsightSheet({
       {job?.id ? (
         <Opt icon="📂" title="Open job" note={job.customer || job.title || job.id} onClick={onOpenJob} />
       ) : null}
-      <Opt
-        icon="🗑️"
-        title="Ignore and cancel"
-        note={
-          hasExistingAppointment
-            ? "Dismiss this email and cancel the appointment already on your calendar"
-            : "Dismiss — cancels the calendar appointment if one is already set"
-        }
-        onClick={onIgnoreAndCancel}
-        testId="email-insight-ignore-cancel"
-      />
+      {hasExistingAppointment ? (
+        <Opt
+          icon="🗑️"
+          title="Remove from calendar"
+          note="Dismiss this email and delete the matching calendar appointment"
+          onClick={onIgnoreAndCancel}
+          testId="email-insight-ignore-cancel"
+        />
+      ) : null}
       <Opt icon="✋" title="Ignore" note="Dismiss only — leave the calendar alone" onClick={onIgnore} testId="email-insight-ignore" />
     </PromptSurface>
   );
@@ -265,6 +441,9 @@ function EmailInsightDoneSheet({ insight, job, event, onAck, onOpenJob, onOpenCa
       testId="email-insight-done-sheet"
       urgent={isInsp}
     >
+      <p className="text-xs text-slate-500 mb-3" data-testid="email-insight-done-explain">
+        Confirmation only — the appointment is already on your calendar. Tap Got it to clear this notice. Cancel appointment is only if you want it removed.
+      </p>
       <SourceBadge insight={insight} />
       <InsightWhenBlock insight={insight} event={event} />
       <div
@@ -368,6 +547,32 @@ export default function EmailInsightPrompts() {
     return (emailInsights || []).map((x) => enrichInsight(x, jobs));
   }, [emailInsights, jobs]);
 
+  const pickJobForCurrent = useCallback(
+    async (jobRow) => {
+      if (!current?.id || !jobRow?.id) return;
+      const locked = {
+        ...current,
+        jobId: jobRow.id,
+        jobIdLocked: true,
+        jobMatchScore: 1,
+      };
+      const next = enrichInsight(locked, jobs);
+      setCurrent(next);
+      try {
+        await patchEmailInsight(current.id, {
+          jobId: jobRow.id,
+          jobIdLocked: true,
+          jobMatchScore: next.jobMatchScore || 1,
+          matchPoints: next.matchPoints || 0,
+          matchEvidence: next.matchEvidence || null,
+        });
+      } catch {
+        showToast("Couldn't save customer pick — kept locally");
+      }
+    },
+    [current, jobs, patchEmailInsight, showToast]
+  );
+
   // Pending that still need Levi (weak match / no date) — strong matches auto-apply silently.
   // Never surface past-day appointments (Levi 2026-07-22) — those auto-ignore.
   const pendingNeedsApprove = useMemo(() => {
@@ -396,7 +601,68 @@ export default function EmailInsightPrompts() {
     setCurrent(null);
     setDoneNotice(null);
     setEditSheet(null);
+    clearNotificationOpen();
   }, []);
+
+  // Park calendar/email notices in the left Notifying counter (Levi 2026-09-08).
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    const items = [];
+    for (const x of doneQueue || []) {
+      if (!x?.id || seen.current.has(x.id)) continue;
+      const already =
+        x.skipReason === "already_on_calendar" || x.outcome === "reminder";
+      items.push({
+        id: "done:" + x.id,
+        title: already ? "Already on your calendar" : "Added to your calendar",
+        subtitle:
+          x.summary ||
+          x.lead ||
+          x.source?.subject ||
+          "Confirmation — Got it clears this; Cancel removes the appointment",
+        meta: { kind: "done", insightId: x.id },
+      });
+    }
+    for (const x of pendingNeedsApprove || []) {
+      if (!x?.id || seen.current.has(x.id)) continue;
+      items.push({
+        id: "pending:" + x.id,
+        title: "Calendar from email — needs OK",
+        subtitle: x.summary || x.lead || x.source?.subject || "Approve or edit",
+        meta: { kind: "pending", insightId: x.id },
+      });
+    }
+    setNotificationBucket("notifying", items);
+    return undefined;
+  }, [doneQueue, pendingNeedsApprove]);
+
+  useEffect(() => {
+    if (IS_TEST) return undefined;
+    return subscribeNotificationOpen((req) => {
+      if (!req || req.bucket !== "notifying") return;
+      const id = String(req.id || "");
+      setHidden(false);
+      if (id.startsWith("done:")) {
+        const insightId = id.slice(5);
+        const hit = (doneQueue || []).find((x) => String(x.id) === insightId);
+        if (hit) {
+          setDoneNotice(hit);
+          setCurrent(null);
+        } else clearNotificationOpen();
+        return;
+      }
+      if (id.startsWith("pending:")) {
+        const insightId = id.slice(8);
+        const hit = (pendingNeedsApprove || []).find((x) => String(x.id) === insightId);
+        if (hit) {
+          setCurrent(hit);
+          setDoneNotice(null);
+        } else clearNotificationOpen();
+        return;
+      }
+      clearNotificationOpen();
+    });
+  }, [doneQueue, pendingNeedsApprove]);
 
   const ignore = useCallback(
     async (insight) => {
@@ -405,6 +671,7 @@ export default function EmailInsightPrompts() {
       // Snappy: close the sheet first — never wait on the network (Levi 2026-07-30).
       setCurrent(null);
       setDoneNotice(null);
+      clearNotificationOpen();
       try {
         await patchEmailInsight(insight.id, { status: "ignored" });
       } catch {
@@ -496,12 +763,14 @@ export default function EmailInsightPrompts() {
     async (insight) => {
       if (!insight?.id) {
         setDoneNotice(null);
+        clearNotificationOpen();
         return;
       }
       seen.current.add(insight.id);
       // Close the sheet on the same tap — network save runs in the background.
       setDoneNotice(null);
       setCurrent(null);
+      clearNotificationOpen();
       try {
         await patchEmailInsight(insight.id, {
           notified: true,
@@ -520,7 +789,7 @@ export default function EmailInsightPrompts() {
   // Completed inspections may still auto-update paperwork via canAutoApply.
   // Past-day / junk: silent ignore.
   useEffect(() => {
-    if (IS_TEST || loading || !jobs?.length) return;
+    if (skipBackgroundInTest() || loading || !jobs?.length) return;
     let cancelled = false;
     (async () => {
       for (const raw of emailInsights || []) {
@@ -844,7 +1113,7 @@ export default function EmailInsightPrompts() {
   // (e.g. 1127 Lincoln Pl). If no job exists, create one and attach the case.
   const caseLinkRan = useRef(false);
   useEffect(() => {
-    if (IS_TEST || loading || !jobs?.length || !patchAndSave) return;
+    if (skipBackgroundInTest() || loading || !jobs?.length || !patchAndSave) return;
     if (caseLinkRan.current) return;
     if (!emailInsights?.length) return;
     let cancelled = false;
@@ -889,7 +1158,7 @@ export default function EmailInsightPrompts() {
   // (t7) is the recurring one — the interval here doubled every fetch
   // (perf audit Batch C, 2026-08-11).
   useEffect(() => {
-    if (IS_TEST || loading) return;
+    if (skipBackgroundInTest() || loading) return;
     refreshEmailInsights();
   }, [loading, refreshEmailInsights]);
 
@@ -909,26 +1178,23 @@ export default function EmailInsightPrompts() {
     }
   }, [current, doneNotice, enrichedAll]);
 
+  // No auto-popup in production — left Notifying rail is the entry (Levi 2026-09-08).
+  // Tests that force the surface still open the first pending card so Edit-first flows work.
   useEffect(() => {
-    if (IS_TEST || shouldSuppressPrompts() || hidden || editSheet) return;
-    if (current || doneNotice) return;
-    if (isScreenCovered()) return;
-    // Prefer "done" notices so Levi sees what already landed.
-    // Re-check seen.current here — useMemo cache may still hold just-acked ids.
-    const nextDone = doneQueue.find((x) => x?.id && !seen.current.has(x.id));
-    if (nextDone) {
-      setDoneNotice(nextDone);
-      if (!sessionAlreadySeen()) markSessionSeen();
+    if (skipSurfaceInTest()) return;
+    if ((doneQueue?.length || pendingNeedsApprove?.length) && !sessionAlreadySeen()) {
+      markSessionSeen();
+    }
+    if (!forceSurfaceInTest) return;
+    if (current || doneNotice || editSheet || hidden) return;
+    if (pendingNeedsApprove?.[0]) {
+      setCurrent(pendingNeedsApprove[0]);
       return;
     }
-    const nextPending = pendingNeedsApprove.find((x) => x?.id && !seen.current.has(x.id));
-    if (nextPending) {
-      setCurrent(nextPending);
-      if (!sessionAlreadySeen()) markSessionSeen();
-    }
-  }, [pendingNeedsApprove, doneQueue, current, doneNotice, hidden, editSheet, sheetTick]);
+    if (doneQueue?.[0]) setDoneNotice(doneQueue[0]);
+  }, [doneQueue, pendingNeedsApprove, sheetTick, current, doneNotice, editSheet, hidden]);
 
-  if (IS_TEST || shouldSuppressPrompts() || hidden) return null;
+  if (skipSurfaceInTest() || shouldSuppressPrompts() || hidden) return null;
   if (!current && !editSheet && !doneNotice) return null;
 
   if (doneNotice) {
@@ -991,6 +1257,7 @@ export default function EmailInsightPrompts() {
         defaultSummary={payload.summary}
         defaultLocation={payload.location}
         defaultNotes={payload.description}
+        guestNotifyDefault={selected.has("guest_email")}
         inspectionPreset={
           ins?.appointmentType === "inspection"
             ? { branch: "coned", step: "Inspection appointment", date: ins?.dateTime }
@@ -999,8 +1266,10 @@ export default function EmailInsightPrompts() {
               : null
         }
         onClose={() => {
+          // Back out of Edit → restore the Approve card (do not mark seen/ignored).
           setEditSheet(null);
           setHidden(false);
+          setCurrent(ins);
         }}
         onSaved={async () => {
           seen.current.add(ins.id);
@@ -1017,18 +1286,23 @@ export default function EmailInsightPrompts() {
     <EmailInsightSheet
       insight={current}
       job={job}
+      jobs={jobs}
       hasExistingAppointment={!!currentExisting}
       onApprove={(keys) => approve(current, keys)}
       onEdit={() => {
+        // Open the appointment editor — do NOT call dismiss().
+        // dismiss() set hidden=true AND cleared editSheet, so "Edit first"
+        // made the card vanish with no way back (Levi 2026-08-25).
         setEditSheet({
           insight: current,
           job,
           selected: [...(current?.proposedActions || []).filter((a) => a.defaultOn !== false).map((a) => a.key)],
         });
-        dismiss();
+        setCurrent(null);
       }}
       onIgnore={() => ignore(current)}
       onIgnoreAndCancel={() => ignoreAndCancel(current)}
+      onPickJob={pickJobForCurrent}
       onOpenJob={() => {
         if (!job?.id) return;
         dismiss();
