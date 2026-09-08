@@ -1,9 +1,9 @@
 {
   "schema": "le-pro-version/v1",
-  "gitSha": "ccea24a7ae3df6bc8011a44ba14342ec2bea9769",
-  "gitShaShort": "ccea24a",
+  "gitSha": "2e447ddc71e02d230ae66595a317150fd50b3700",
+  "gitShaShort": "2e447dd",
   "netlifyDeployId": null,
-  "builtAt": "2026-09-08T20:25:27.696Z",
+  "builtAt": "2026-09-08T20:26:11.201Z",
   "task": "",
   "rollbackAvailable": true
 }
