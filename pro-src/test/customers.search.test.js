@@ -19,12 +19,17 @@ describe("adapter.searchCustomers", () => {
     const calls = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url) => {
+      vi.fn(async (url, init) => {
         const path = String(url).split("/functions/")[1].split("?")[0];
-        calls.push({ url: String(url), path });
+        calls.push({ url: String(url), path, init });
         const h = routes[path];
-        const data = typeof h === "function" ? h(String(url)) : h;
-        return { ok: true, status: 200, json: async () => data };
+        const data = typeof h === "function" ? h(String(url), init) : h;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k) => (String(k).toLowerCase() === "etag" ? '"cust1"' : null) },
+          json: async () => data,
+        };
       })
     );
     return calls;

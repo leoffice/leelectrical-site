@@ -3,7 +3,11 @@
  * List GET must not ship full invoice/estimate line arrays.
  */
 import { describe, it, expect } from "vitest";
-import { slimJob, slimJobsDoc } from "../../netlify/functions/jobsdata.mjs";
+import {
+  slimJob,
+  slimJobsDoc,
+  stampJobParentsFromCustomers,
+} from "../../netlify/functions/jobsdata.mjs";
 
 describe("jobsdata slim projection", () => {
   it("strips invoiceLines, payments, empty stages, and addresses from list jobs", () => {
@@ -175,6 +179,52 @@ describe("jobsdata slim projection", () => {
     // Absolute ceiling: list payload for 4k must stay under 3.2 MB in this harness
     // (live was ~4.3 MB before v316 status/payments trim)
     expect(slimBytes).toBeLessThan(3_200_000);
+  });
+
+  it("keeps parentQboCustomerId + parentCustomerName on list (board hierarchy)", () => {
+    const s = slimJob({
+      id: "sub-1",
+      customer: "1212 lincoln",
+      qboCustomerId: "17",
+      parentCustomerId: "16",
+      parentCustomerName: "NFT Parent",
+      invoiceLines: [{ itemName: "X", amount: 1 }],
+    });
+    expect(s.parentQboCustomerId).toBe("16");
+    expect(s.parentCustomerName).toBe("NFT Parent");
+    expect(s.invoiceLines).toBeUndefined();
+  });
+
+  it("stamps parents from QBO customers when jobs lack parent fields", () => {
+    const jobs = [
+      { id: "j1", customer: "Child LLC", qboCustomerId: "17", _listProjection: true },
+      { id: "j2", customer: "Solo", qboCustomerId: "99", _listProjection: true },
+    ];
+    const customers = [
+      { id: "16", name: "Parent Co", businessName: "Parent Co" },
+      { id: "17", name: "Child LLC", parentId: "16", parentName: "Parent Co" },
+      { id: "99", name: "Solo" },
+    ];
+    const stamped = stampJobParentsFromCustomers(jobs, customers);
+    expect(stamped[0].parentQboCustomerId).toBe("16");
+    expect(stamped[0].parentCustomerName).toBe("Parent Co");
+    expect(stamped[1].parentQboCustomerId).toBeUndefined();
+    const doc = slimJobsDoc(
+      {
+        jobs: [
+          {
+            id: "j1",
+            customer: "Child LLC",
+            qboCustomerId: "17",
+            invoiceLines: [{ itemName: "fat" }],
+          },
+        ],
+        ts: 1,
+      },
+      customers
+    );
+    expect(doc.jobs[0].parentQboCustomerId).toBe("16");
+    expect(doc.jobs[0].invoiceLines).toBeUndefined();
   });
 });
 

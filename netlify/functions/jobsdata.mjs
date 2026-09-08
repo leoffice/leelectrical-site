@@ -51,6 +51,8 @@ const SLIM_KEYS = [
   "customerId",
   "qboCustomerId",
   "parentCustomerId",
+  "parentQboCustomerId",
+  "parentCustomerName",
   "paymentBaseline",
   "amountWhenBaselined",
   "_fromEstimateGenerator",
@@ -164,18 +166,89 @@ export function slimJob(job) {
     if (c.caseNumber) out.conedCaseNumber = String(c.caseNumber);
   }
   if (job.permitTracker) out.permitTracker = true;
+  // Alias host's parentCustomerId → parentQboCustomerId (hierarchy keys).
+  const pqid = String(out.parentQboCustomerId || out.parentCustomerId || "").trim();
+  if (pqid) out.parentQboCustomerId = pqid;
+  if (typeof out.parentCustomerName === "string") {
+    out.parentCustomerName = out.parentCustomerName.trim();
+    if (!out.parentCustomerName) delete out.parentCustomerName;
+  }
   // Mark slim so client can re-hydrate detail
   out._listProjection = true;
   return out;
 }
 
-export function slimJobsDoc(doc) {
+/**
+ * Stamp parentQboCustomerId / parentCustomerName from the QBO customers index
+ * onto list jobs that lack them. Live list had 0 parent fields while ~24 QBO
+ * rows carry parentId — Clients then downloaded the full 333KB index just to
+ * regroup ~4k jobs (Customers Search typing freeze, Levi 2026-09-08).
+ */
+export function stampJobParentsFromCustomers(jobs, customers) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const rows = Array.isArray(customers) ? customers : [];
+  if (!list.length || !rows.length) return list;
+
+  const byId = new Map();
+  for (const c of rows) {
+    const id = String(c?.id || "").trim();
+    if (id) byId.set(id, c);
+  }
+
+  return list.map((job) => {
+    if (!job || typeof job !== "object") return job;
+    let pqid = String(job.parentQboCustomerId || job.parentCustomerId || "").trim();
+    let pname = String(job.parentCustomerName || "").trim();
+    if (!pqid) {
+      const qid = String(job.qboCustomerId || "").trim();
+      const row = qid ? byId.get(qid) : null;
+      const pid = String(row?.parentId || "").trim();
+      if (!pid) return job;
+      pqid = pid;
+      const parent = byId.get(pid);
+      pname =
+        String(row?.parentName || parent?.businessName || parent?.name || "").trim() ||
+        pname;
+    } else if (!pname) {
+      const parent = byId.get(pqid);
+      pname = String(parent?.businessName || parent?.name || "").trim();
+    }
+    if (!pqid && !pname) return job;
+    const next = { ...job };
+    if (pqid) next.parentQboCustomerId = pqid;
+    if (pname) next.parentCustomerName = pname;
+    return next;
+  });
+}
+
+export function slimJobsDoc(doc, customers) {
   if (!doc || !Array.isArray(doc.jobs)) return doc;
+  const slimmed = doc.jobs.map(slimJob);
+  const jobs = customers ? stampJobParentsFromCustomers(slimmed, customers) : slimmed;
   return {
     ...doc,
     view: "list",
-    jobs: doc.jobs.map(slimJob),
+    jobs,
   };
+}
+
+/**
+ * Fingerprint job list content for identical-write detection.
+ * Used so redundant host set/merge of the same jobs does not bump ts/ETag
+ * (clients would otherwise re-download ~3MB and rebuild the Customers board).
+ */
+export function jobsContentFingerprint(jobs) {
+  try {
+    return JSON.stringify(Array.isArray(jobs) ? jobs : []);
+  } catch {
+    return null;
+  }
+}
+
+export function jobsListsEqual(a, b) {
+  const fa = jobsContentFingerprint(a);
+  const fb = jobsContentFingerprint(b);
+  return fa != null && fb != null && fa === fb;
 }
 
 function json(o, status = 200) {
@@ -210,6 +283,11 @@ export default async (req) => {
       return json({ ok: true, job, ts: doc.ts || 0 });
     }
     if (b.op === "set" && Array.isArray(b.jobs)) {
+      // Identical content + no pending sync request → no-op (keep ETag / skip board invalidation).
+      // Still write when clearing a pending request so Sync-now waiters see syncedAt advance.
+      if (jobsListsEqual(doc.jobs, b.jobs) && !doc.request) {
+        return json(doc);
+      }
       doc.jobs = b.jobs;
       doc.syncedAt = Date.now();
       doc.request = 0;
@@ -223,7 +301,11 @@ export default async (req) => {
         const cur = byId.get(nj.id);
         byId.set(nj.id, cur ? Object.assign({}, cur, nj) : nj);
       }
-      doc.jobs = [...byId.values()];
+      const nextJobs = [...byId.values()];
+      if (jobsListsEqual(doc.jobs, nextJobs) && !doc.request) {
+        return json(doc);
+      }
+      doc.jobs = nextJobs;
       doc.syncedAt = Date.now();
       doc.request = 0;
     } else if (b.op === "request") {
@@ -237,8 +319,24 @@ export default async (req) => {
   const doc = await load(store);
   const url = new URL(req.url || "https://local/jobsdata");
   const view = (url.searchParams.get("view") || "list").toLowerCase();
-  const payload = view === "full" ? { ...doc, view: "full" } : slimJobsDoc(doc);
-  // Separate ETag prefix for list vs full so clients don't mix caches
-  const prefix = view === "full" ? "jf" : "jl";
+  let custTs = 0;
+  let customers = null;
+  if (view !== "full") {
+    try {
+      const custStore = getStore("customers", tenant);
+      const custDoc =
+        (await custStore.get("customers-v1", { type: "json", consistency: "strong" })) ||
+        {};
+      customers = Array.isArray(custDoc.customers) ? custDoc.customers : [];
+      custTs = Number(custDoc.ts) || 0;
+    } catch {
+      customers = [];
+    }
+  }
+  const payload =
+    view === "full" ? { ...doc, view: "full" } : slimJobsDoc(doc, customers);
+  // Separate ETag prefix for list vs full so clients don't mix caches.
+  // Include customers ts so parent stamps invalidate when QBO hierarchy changes.
+  const prefix = view === "full" ? "jf" : `jl${custTs}-`;
   return conditionalJson(req, payload, { prefix, ts: doc.ts || doc.syncedAt || 0 });
 };

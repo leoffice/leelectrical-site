@@ -54,7 +54,7 @@ export default function CustomerAutoReconcile() {
       (async () => {
         let qboIndex = [];
         try {
-          qboIndex = await api.searchCustomers("");
+          qboIndex = await api.searchCustomers("", { full: true });
           if (!Array.isArray(qboIndex)) qboIndex = [];
         } catch {
           qboIndex = [];

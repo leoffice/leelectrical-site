@@ -681,11 +681,19 @@ export function createNetlifyAdapter() {
      *  QBO customer search (#56). GET /customers -> { customers:[{name,id,...}] };
      *  GET /customers?q=<query> -> top ~12 matches (name, person, phone, email)
      *  (empty on any error — search must never break the form). */
-    async searchCustomers(q) {
+    async searchCustomers(q, opts = {}) {
       try {
         const query = String(q || "").trim();
-        const qs = query ? `q=${encodeURIComponent(query)}&${cb()}` : cb();
-        const d = await http(`customers?${qs}`);
+        if (!query) {
+          // Empty-q defaults to board projection (id + parent links) so the
+          // Customers tab does not parse 333KB of phone/email/address just to
+          // regroup ~4k jobs (Levi 2026-09-08 typing freeze). Pass { full:true }
+          // for auto-reconcile / pickers that need contact fields.
+          const path = opts && opts.full ? "customers?view=full" : "customers";
+          const d = await httpConditional(path);
+          return Array.isArray(d && d.customers) ? d.customers : [];
+        }
+        const d = await http(`customers?q=${encodeURIComponent(query)}&${cb()}`);
         return Array.isArray(d && d.customers) ? d.customers : [];
       } catch {
         return [];

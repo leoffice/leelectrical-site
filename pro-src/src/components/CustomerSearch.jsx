@@ -30,7 +30,7 @@ function loadQboCustomerIndex(api) {
   if (_qboIndexCache) return Promise.resolve(_qboIndexCache);
   if (!_qboIndexPromise) {
     _qboIndexPromise = api
-      .searchCustomers("")
+      .searchCustomers("", { full: true })
       .then((list) => {
         _qboIndexCache = Array.isArray(list) ? list : [];
         return _qboIndexCache;

@@ -1,6 +1,14 @@
 // Jobs view — search, filter chips, amount-sorted cards, customer grouping
 // (clientGroup OR normalized name), and per-card quick actions.
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useStore } from "../state/store.jsx";
 import { anySheetOpen, subscribeSheets } from "../lib/sheetRegistry.js";
 import { CustomerAvatar, GroupJobRow, PaidPill, StagePill } from "../components/JobCard.jsx";
@@ -567,7 +575,12 @@ export default function Jobs({
     api
       .searchCustomers("")
       .then((list) => {
-        if (!cancelled) setQboIndex(Array.isArray(list) ? list : []);
+        if (cancelled) return;
+        // Transition so a genuine 200 (first load / host push) does not lock
+        // typing while the board rebuilds (Levi 2026-09-08).
+        startTransition(() => {
+          setQboIndex(Array.isArray(list) ? list : []);
+        });
       })
       .catch(() => {});
     return () => {

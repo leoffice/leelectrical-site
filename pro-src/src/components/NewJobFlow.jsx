@@ -604,7 +604,7 @@ function NewCustomerForm({ prefill = {}, fromCalendar = false, onClose, onCreate
     let cancelled = false;
     (async () => {
       try {
-        const list = await api.searchCustomers("");
+        const list = await api.searchCustomers("", { full: true });
         if (!cancelled) setQboIndex(Array.isArray(list) ? list : []);
       } catch {
         if (!cancelled) setQboIndex([]);
