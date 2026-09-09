@@ -55,6 +55,7 @@ import {
 } from "../lib/customerHierarchy.js";
 import { compareCustomerRecency, subscribeRecency, touchCustomer } from "../lib/customerRecency.js";
 import { waitForCommandDone } from "../lib/commandWait.js";
+import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import {
   CUSTOMER_SORTS,
   applyStableOrder,
@@ -512,6 +513,14 @@ export default function Jobs({
   /** Input value stays instant; heavy list filter uses the deferred copy. */
   const [q, setQ] = useState("");
   const deferredQ = useDeferredValue(q);
+  // While searching, pause reminder/dedupe scanners so they cannot steal the
+  // main thread mid-keystroke (Wait/Close dialog — Levi 2026-09-09).
+  useEffect(() => {
+    if (!q.trim()) return undefined;
+    holdPromptScansForMs(15_000);
+    const iv = setInterval(() => holdPromptScansForMs(15_000), 10_000);
+    return () => clearInterval(iv);
+  }, [q]);
   // Off-route keep-alive: freeze jobs work so JobDetail typing does not filter 4k rows (Levi 2026-08-11).
   const frozenJobsRef = useRef(jobs);
   const [filter, setFilter] = useState("Active");
@@ -595,13 +604,13 @@ export default function Jobs({
     setListLimit(LIST_PAGE);
   }, [effFilter, deferredQ, sort, view, custSort]);
 
-  // Keep-alive: leaving and returning used to remount (fresh stable order). Now the
-  // list stays mounted, so bump the sort epoch when we become active again so a
-  // just-opened customer rises to the top on Active.
+  // Keep-alive return: do NOT bump resortNonce here — that forced a full
+  // epoch rebuild (~seconds / Wait-Close) every time Levi left Calendar and
+  // came back to Customers (Levi 2026-09-09 v492 test). Recency still wins on
+  // the next explicit refresh / sort / search.
   const wasListActive = useRef(listActive);
   useEffect(() => {
     if (listActive && !wasListActive.current) {
-      setResortNonce((n) => n + 1);
       setListLimit(LIST_PAGE);
     }
     wasListActive.current = listActive;
@@ -616,32 +625,76 @@ export default function Jobs({
   const sheetsBlockBoard = anySheetOpen();
   const frozenActiveRef = useRef(null);
   const frozenForJobsRef = useRef(null);
+  /** Bumped after a deferred active-list refresh so memos re-read the frozen ref. */
+  const [activeGen, setActiveGen] = useState(0);
   const activeLive = useMemo(() => {
     if (!listActive || sheetsBlockBoard) return frozenActiveRef.current || [];
-    // Same base list as when we froze → identical rows: REUSE the frozen array
-    // so the module-scope grouping caches (keyed on `active` identity) hold.
-    // Recomputing on every listActive flip handed the caches a fresh array and
-    // re-grouped 4k jobs (~1.7s jsdom, seconds on phone) on EVERY return to
-    // the board — the "heavy movement" lag (perf hotfix 2026-08-12).
+    // Same jobs identity → reuse frozen array (keeps baseGroups/boardBase caches).
     if (frozenForJobsRef.current === jobs && frozenActiveRef.current) {
+      return frozenActiveRef.current;
+    }
+    // Jobs changed (nav return / 60s poll) — keep showing the last frozen board
+    // and refresh in startTransition (Wait/Close on Customers — Levi 2026-09-09).
+    if (frozenActiveRef.current) {
       return frozenActiveRef.current;
     }
     const next = jobs.filter((j) => !j._archived && !j._deleted);
     frozenActiveRef.current = next;
     frozenForJobsRef.current = jobs;
     return next;
-  }, [jobs, listActive, sheetsBlockBoard, sheetOpenTick]);
+  }, [jobs, listActive, sheetsBlockBoard, sheetOpenTick, activeGen]);
+  // Stale-while-revalidate the active job list off the input/nav critical path.
+  useEffect(() => {
+    if (!listActive || sheetsBlockBoard) return undefined;
+    if (frozenForJobsRef.current === jobs && frozenActiveRef.current) return undefined;
+    let cancelled = false;
+    startTransition(() => {
+      if (cancelled) return;
+      const next = jobs.filter((j) => !j._archived && !j._deleted);
+      frozenActiveRef.current = next;
+      frozenForJobsRef.current = jobs;
+      setActiveGen((g) => g + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobs, listActive, sheetsBlockBoard]);
   const active =
     listActive && !sheetsBlockBoard ? activeLive : frozenActiveRef.current || [];
   // Invoice / estimate / payment # hits always surface (even fully paid).
   // Customer number/name search keeps normal chips (open-only expand) — Levi 2026-08-05.
   const matchesChip = useCallback(
     (j) => {
-      const q = deferredQ.trim();
-      if (q && jobMatchesDocNumber(j, q)) return true;
+      const qq = deferredQ.trim();
+      if (qq && jobMatchesDocNumber(j, qq)) return true;
       return matchesFilter(j, effFilter) && matchesQuery(j, deferredQ);
     },
     [effFilter, deferredQ]
+  );
+  /**
+   * Precompute per-job search scores once per deferredQ — sorts must NOT
+   * re-walk jobs inside comparators (that caused Wait/Close — Levi 2026-09-09).
+   * score: 100 = doc# hit, 10 = name/query hit, 0 = no match.
+   */
+  const jobSearchScore = useMemo(() => {
+    const qq = deferredQ.trim();
+    const map = new Map();
+    if (!qq || !listActive) return map;
+    for (const j of active) {
+      if (!j || j.id == null) continue;
+      if (jobMatchesDocNumber(j, qq)) map.set(j.id, 100);
+      else if (matchesQuery(j, qq)) map.set(j.id, 10);
+      else map.set(j.id, 0);
+    }
+    return map;
+  }, [active, deferredQ, listActive]);
+  const scoreJobsList = useCallback(
+    (list) => {
+      let s = 0;
+      for (const j of list || []) s += jobSearchScore.get(j.id) || 0;
+      return s;
+    },
+    [jobSearchScore]
   );
   const shown = useMemo(() => {
     if (!listActive) return [];
@@ -719,15 +772,19 @@ export default function Jobs({
 
   const groups = useMemo(() => {
     const cmp = sortCmp(sort);
-    const rank = (list) => {
+    // Rank job per group once — never re-filter inside the sort comparator.
+    const rankJob = new Map();
+    const entries = [];
+    for (const [k, list] of baseGroups) {
+      if (!list.some(matchesChip)) continue;
       const hit = list.filter(matchesChip);
-      return sortJobs(hit.length ? hit : list, sort)[0];
-    };
-    const entries = baseGroups.filter(([, list]) => list.some(matchesChip));
+      rankJob.set(k, sortJobs(hit.length ? hit : list, sort)[0]);
+      entries.push([k, list]);
+    }
     if (effFilter === "Active") {
       return entries.slice().sort((A, B) => compareCustomerRecency(A[0], A[1], B[0], B[1]));
     }
-    return entries.slice().sort((A, B) => cmp(rank(A[1]), rank(B[1])));
+    return entries.slice().sort((A, B) => cmp(rankJob.get(A[0]), rankJob.get(B[0])));
   }, [baseGroups, matchesChip, sort, effFilter, recencyTick]);
 
   const qboHierarchy = useMemo(() => buildQboHierarchyCtx(qboIndex), [qboIndex]);
@@ -772,29 +829,24 @@ export default function Jobs({
       ])
       .filter(([, list]) => list.length && list.some(matchesChip));
     const parentJobs = (row) => row.jobs.concat((row.subs || []).flatMap((s) => s.jobs));
-    // Search: rank doc-number / query hits first so closed invoices aren't buried past listLimit.
+    // Search: rank using precomputed jobSearchScore (no rescans in comparators).
     if (deferredQ.trim()) {
-      const q = deferredQ.trim();
-      const scoreJobs = (list) => {
-        let s = 0;
-        for (const j of list) {
-          if (jobMatchesDocNumber(j, q)) s += 100;
-          else if (matchesQuery(j, q)) s += 10;
-        }
-        return s;
-      };
+      const parentScore = new Map();
+      for (const row of parents) parentScore.set(row.key, scoreJobsList(parentJobs(row)));
+      const flatScore = new Map();
+      for (const [k, list] of flat) flatScore.set(k, scoreJobsList(list));
       parents = parents
         .slice()
         .sort(
           (a, b) =>
-            scoreJobs(parentJobs(b)) - scoreJobs(parentJobs(a)) ||
+            (parentScore.get(b.key) || 0) - (parentScore.get(a.key) || 0) ||
             compareCustomerRecency(a.key, parentJobs(a), b.key, parentJobs(b))
         );
       flat = flat
         .slice()
         .sort(
           (A, B) =>
-            scoreJobs(B[1]) - scoreJobs(A[1]) ||
+            (flatScore.get(B[0]) || 0) - (flatScore.get(A[0]) || 0) ||
             compareCustomerRecency(A[0], A[1], B[0], B[1])
         );
     } else if (effFilter === "Active") {
@@ -804,7 +856,7 @@ export default function Jobs({
       flat = flat.slice().sort((A, B) => compareCustomerRecency(A[0], A[1], B[0], B[1]));
     }
     return { parentRows: parents, flatGroups: flat };
-  }, [boardBase, groups, matchesChip, qboHierarchy, effFilter, recencyTick, deferredQ]);
+  }, [boardBase, groups, matchesChip, qboHierarchy, effFilter, recencyTick, deferredQ, scoreJobsList]);
 
   /** One flat row per customer (parent companies + plain groups) for the Balance view. */
   const customerRows = useMemo(() => {
@@ -831,24 +883,18 @@ export default function Jobs({
    * bottom of the list leaves it exactly where the finger landed.
    */
   const searching = !!deferredQ.trim();
-  // Real inv/est/payment hits only — not “looks numeric” (customer # is numeric too).
-  const docSearching =
-    searching && active.some((j) => jobMatchesDocNumber(j, deferredQ.trim()));
+  // Real inv/est/payment hits only — use precomputed scores (no full active scan each render).
+  const docSearching = useMemo(() => {
+    if (!searching) return false;
+    for (const s of jobSearchScore.values()) if (s >= 100) return true;
+    return false;
+  }, [searching, jobSearchScore]);
   // Doc-number search: pin matching customers first so closed inv/est aren't buried.
   const balanceSorted = useMemo(() => {
     const base = sortCustomerRows(customerRows, custSort);
     if (!docSearching) return base;
-    const q = deferredQ.trim();
-    const score = (row) => {
-      let s = 0;
-      for (const j of row.jobs || []) {
-        if (jobMatchesDocNumber(j, q)) s += 100;
-        else if (matchesQuery(j, q)) s += 10;
-      }
-      return s;
-    };
-    return base.slice().sort((a, b) => score(b) - score(a));
-  }, [customerRows, custSort, deferredQ, docSearching]);
+    return base.slice().sort((a, b) => scoreJobsList(b.jobs) - scoreJobsList(a.jobs));
+  }, [customerRows, custSort, docSearching, scoreJobsList]);
   const { owing, other } = partitionBalanceSearch(balanceSorted);
   const balanceRows = applyStableOrder(owing, balanceOrder.current, epoch);
   const otherRows = searching ? applyStableOrder(other, otherOrder.current, epoch) : [];

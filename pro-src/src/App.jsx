@@ -386,6 +386,7 @@ export default function App() {
   // so it is always visible at the top of the screen and never squeezed into a
   // bottom-nav corner. Exactly one `fab-add` exists per route.
   const isJobsRoute = loc.pathname === "/";
+  const isTodayRoute = loc.pathname === "/today";
   // Keep the Jobs list mounted after first visit. With ~4k jobs, remounting
   // regroups + paints the whole board (~1.5s). Hiding it instead makes tab
   // switches feel instant while search/filter state survives.
@@ -393,6 +394,15 @@ export default function App() {
   useEffect(() => {
     if (isJobsRoute) setJobsKeepAlive(true);
   }, [isJobsRoute]);
+  // Calendar (Today) same pattern — remount walked ~4k jobs for follow-up
+  // buckets + unpaid totals (~3s toggle). Keep after first visit (v494).
+  // Seed true when the cold hash is already /today so Route + keep-alive
+  // never double-mount on the first paint.
+  const [todayKeepAlive, setTodayKeepAlive] = useState(isTodayRoute);
+  useEffect(() => {
+    if (isTodayRoute) setTodayKeepAlive(true);
+  }, [isTodayRoute]);
+  const showTodayKeepAlive = todayKeepAlive || isTodayRoute;
   // Base jobs are enough for FAB context; staged notes don't change appointment context.
   const fabContext = appointmentContextFromRoute(loc.pathname, {
     effectiveJob: (id) => jobs.find((j) => String(j.id) === String(id)) || null,
@@ -509,7 +519,8 @@ export default function App() {
             as any nonexistent page. Nav-link hiding alone would not do this.
 
             Jobs stays mounted (hidden) so returning to the home list does not
-            pay the multi-second regroup cost again.
+            pay the multi-second regroup cost again. Calendar does the same
+            after its first visit (follow-up buckets over ~4k jobs).
           */}
           {jobsKeepAlive && routePaths.includes("/") ? (
             <div
@@ -521,16 +532,33 @@ export default function App() {
               <Jobs listActive={isJobsRoute} />
             </div>
           ) : null}
+          {showTodayKeepAlive && routePaths.includes("/today") ? (
+            <div
+              hidden={!isTodayRoute}
+              style={isTodayRoute ? undefined : { display: "none" }}
+              data-testid="today-keepalive"
+              aria-hidden={!isTodayRoute}
+            >
+              <Today calActive={isTodayRoute} />
+            </div>
+          ) : null}
           <Suspense fallback={<div className="p-4 text-sm font-semibold text-slate-400">Loading…</div>}>
             <Routes>
               {routePaths
-                .filter((path) => path !== "/")
+                .filter((path) => {
+                  if (path === "/") return false;
+                  if (path === "/today" && showTodayKeepAlive) return false;
+                  return true;
+                })
                 .map((path) => (
                   <Route key={path} path={path} element={ROUTE_ELEMENTS[path]} />
                 ))}
               {/* Home is keep-alive above; only 404 when Jobs is not registered. */}
               {routePaths.includes("/") ? null : <Route path="/" element={<NotFound />} />}
-              <Route path="*" element={isJobsRoute ? null : <NotFound />} />
+              <Route
+                path="*"
+                element={isJobsRoute || (showTodayKeepAlive && isTodayRoute) ? null : <NotFound />}
+              />
             </Routes>
           </Suspense>
         </main>

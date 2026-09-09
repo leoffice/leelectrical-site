@@ -1,6 +1,6 @@
 // Calendar — totals, to-do / upcoming follow-ups, week schedule.
 // Opening an appointment expands under the calendar (not a covering modal).
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useStore } from "../state/store.jsx";
 import AppointmentDetailSheet from "../components/AppointmentDetailSheet.jsx";
@@ -19,6 +19,15 @@ import { bucketFollowUps, dueDateTone, followUpDate, followUpLabel } from "../li
 import { evStart, fmt$, todayStr } from "../lib/format.js";
 import { displayEventNotes, searchCalendarEvents } from "../lib/calendarLink.js";
 import { TappableAddress } from "../components/TappableContact.jsx";
+
+const EMPTY_BUCKETS = {
+  overdue: [],
+  todayDue: [],
+  tomorrowDue: [],
+  next3: [],
+  later: [],
+  all: [],
+};
 
 function FollowUpRow({ job, dateTone }) {
   const d = followUpDate(job);
@@ -67,7 +76,7 @@ function formatWhen(event) {
   return evStart(event).replace("T", " ").slice(0, 16) || "—";
 }
 
-export default function Today() {
+export default function Today({ calActive = true }) {
   const { jobs, events } = useStore();
   const [picked, setPicked] = useState(null);
   const [weekFocusDate, setWeekFocusDate] = useState("");
@@ -75,7 +84,16 @@ export default function Today() {
   const [reminderReturn, setReminderReturn] = useState(() => peekReminderReturn());
   const focusRef = useRef(null);
   const t = todayStr();
-  const calMatches = useMemo(() => searchCalendarEvents(events, calQuery), [events, calQuery]);
+  // Off-route keep-alive: freeze job walks so Customers typing / nav does not
+  // rebucket ~4k rows under a hidden Calendar (Levi 2026-09-09 v493 still slow).
+  const frozenJobsRef = useRef(jobs);
+  const frozenBucketsRef = useRef(EMPTY_BUCKETS);
+  const frozenStatsRef = useRef({ unpaidCount: 0, openCount: 0, owed: 0 });
+  const [boardGen, setBoardGen] = useState(0);
+  const calMatches = useMemo(() => {
+    if (!calActive) return [];
+    return searchCalendarEvents(events, calQuery);
+  }, [events, calQuery, calActive]);
 
   const refreshReminderReturn = () => setReminderReturn(peekReminderReturn());
 
@@ -96,6 +114,7 @@ export default function Today() {
   // Open schedule calendar / Open in calendar — resolve pick once events are ready.
   // Do NOT consume the pick until we can resolve it (race when events still loading).
   useEffect(() => {
+    if (!calActive) return undefined;
     const applyPick = () => {
       const raw = peekCalendarPick();
       if (!raw) return;
@@ -126,11 +145,11 @@ export default function Today() {
     applyPick();
     window.addEventListener(CALENDAR_PICK_EVENT, applyPick);
     return () => window.removeEventListener(CALENDAR_PICK_EVENT, applyPick);
-  }, [events]);
+  }, [events, calActive]);
 
   // When an event opens (tap or deep-link), keep calendar at the top of the page.
   useEffect(() => {
-    if (!picked) return;
+    if (!calActive || !picked) return;
     const el = focusRef.current;
     if (!el) return;
     try {
@@ -142,13 +161,39 @@ export default function Today() {
         /* ignore */
       }
     }
-  }, [picked?.id]);
+  }, [picked?.id, calActive]);
 
-  const js = useMemo(() => jobs.filter((j) => !j._archived && !j._deleted), [jobs]);
-  const buckets = useMemo(() => bucketFollowUps(js, t), [js, t]);
-  const todo = useMemo(() => [...buckets.overdue, ...buckets.todayDue], [buckets]);
-  const unpaid = js.filter((j) => !j.paid && openBalance(j) > 0);
-  const owed = totalBalanceDue(unpaid);
+  // Stale-while-revalidate follow-up board: paint week grid first, bucket off-path.
+  useEffect(() => {
+    if (!calActive) return undefined;
+    if (frozenJobsRef.current === jobs && frozenBucketsRef.current !== EMPTY_BUCKETS) {
+      return undefined;
+    }
+    let cancelled = false;
+    startTransition(() => {
+      if (cancelled) return;
+      const js = jobs.filter((j) => !j._archived && !j._deleted);
+      const buckets = bucketFollowUps(js, t);
+      const unpaid = js.filter((j) => !j.paid && openBalance(j) > 0);
+      frozenJobsRef.current = jobs;
+      frozenBucketsRef.current = buckets;
+      frozenStatsRef.current = {
+        unpaidCount: unpaid.length,
+        openCount: js.filter((j) => !j.paid).length,
+        owed: totalBalanceDue(unpaid),
+      };
+      setBoardGen((g) => g + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobs, t, calActive]);
+
+  const buckets = calActive ? frozenBucketsRef.current : EMPTY_BUCKETS;
+  const stats = calActive ? frozenStatsRef.current : { unpaidCount: 0, openCount: 0, owed: 0 };
+  // boardGen keeps React reading the latest frozen refs after transition.
+  void boardGen;
+  const todo = useMemo(() => [...buckets.overdue, ...buckets.todayDue], [buckets, boardGen]);
 
   const showReminderBack = reminderReturn && (!picked || reminderReturn.apptClosed);
   const focusDate = picked ? evStart(picked).slice(0, 10) : weekFocusDate || "";
@@ -214,9 +259,9 @@ export default function Today() {
       ) : null}
       <div className="card px-3 py-2.5 flex lg:px-4 lg:py-3.5">
         {[
-          ["Open jobs", js.filter((j) => !j.paid).length],
-          ["Unpaid invoices", unpaid.length],
-          ["Outstanding", fmt$(owed) || "$0"],
+          ["Open jobs", stats.openCount],
+          ["Unpaid invoices", stats.unpaidCount],
+          ["Outstanding", fmt$(stats.owed) || "$0"],
         ].map(([label, n]) => (
           <div key={label} className="flex-1 min-w-0">
             <div className="text-[10px] text-slate-500 lg:text-xs">{label}</div>
