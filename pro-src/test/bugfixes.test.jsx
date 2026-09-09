@@ -427,6 +427,7 @@ describe("invoice dedupe prompt", () => {
     renderApp("#/");
     await screen.findByText("Arthur koptiv");
     await waitFor(() => expect(srv.state.ov["J-1"]?._deleted).toBe(true));
+    await waitFor(() => expect(srv.state.ov["J-1"]?._dedupeRemoved).toBe(true));
     expect(screen.queryByTestId("invoice-dedup-prompt")).not.toBeInTheDocument();
   });
 
@@ -448,6 +449,7 @@ describe("invoice dedupe prompt", () => {
     expect(within(prompt).getByTestId("invoice-dedup-separate")).toBeInTheDocument();
     await user.click(within(prompt).getByTestId("invoice-dedup-merge"));
     await waitFor(() => expect(srv.state.ov["J-1"]?._deleted).toBe(true));
+    await waitFor(() => expect(srv.state.ov["J-1"]?._dedupeRemoved).toBe(true));
     await waitFor(() => expect(screen.queryByTestId("invoice-dedup-prompt")).not.toBeInTheDocument());
   });
 });

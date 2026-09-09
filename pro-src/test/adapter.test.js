@@ -149,6 +149,26 @@ describe("mergeJobs", () => {
     expect(j.invoiceNo).toBe("999001");
   });
 
+  it("intentional invoice-dedupe removal stays gone even with invoice # (Levi 2026-09-09)", () => {
+    const ov = {
+      "qbo-999002": {
+        _deleted: true,
+        _dedupeRemoved: true,
+        deletedAt: "2026-09-09T12:00:00.000Z",
+        customer: "Dup Co",
+        invoiceNo: "999002",
+        amount: 800,
+        title: "Stub copy",
+      },
+    };
+    const base = [
+      { id: "local-1", customer: "Dup Co", invoiceNo: "999002", amount: 800 },
+      { id: "qbo-999002", customer: "Dup Co", invoiceNo: "999002", amount: 800 },
+    ];
+    const out = mergeJobs(base, ov);
+    expect(out.map((j) => j.id)).toEqual(["local-1"]);
+  });
+
   it("numbered estimate soft-deleted still surfaces (Levi 2026-08-13)", () => {
     const ov = {
       "local-est-1": {

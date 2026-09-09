@@ -4,14 +4,17 @@ import {
   dismissInvoicePair,
   findDuplicateInvoiceSuggestion,
   invoiceCompareRows,
+  invoiceDedupRemovalPatch,
   invoicePairId,
   isExactInvoiceDuplicate,
   isInvoiceDismissed,
   pickKeeperJob,
   planExactInvoiceAutoDedup,
+  planInvoiceDedupRemoval,
   qboStubJobIds,
   shouldPromptInvoiceDedup,
 } from "../src/lib/invoiceDedup.js";
+import { mergeJobs } from "../src/data/merge.js";
 
 const job = (id, invoiceNo, extra = {}) => ({
   id,
@@ -120,5 +123,26 @@ describe("findDuplicateInvoiceSuggestion", () => {
     expect(planExactInvoiceAutoDedup(jobs)).toEqual([
       { dropId: "J-1", keepId: "J-2", invoiceNo: "251808" },
     ]);
+  });
+
+  it("invoiceDedupRemovalPatch sticks through mergeJobs even with invoice #", () => {
+    const base = [job("J-1", "251808", { amount: "$100" }), job("J-2", "251808", { amount: "$200", qboCustomerId: "9" })];
+    const ov = {
+      "J-1": invoiceDedupRemovalPatch("2026-09-09T12:00:00.000Z"),
+    };
+    // Plain _deleted would resurrect (money-keep). Force flag must drop it.
+    const out = mergeJobs(base, ov);
+    expect(out.map((j) => j.id)).toEqual(["J-2"]);
+  });
+
+  it("planInvoiceDedupRemoval drops all same-# extras except different dates", () => {
+    const jobs = [
+      job("keep", "251808", { amount: "$100", invoiceDate: "2026-07-01", qboCustomerId: "1" }),
+      job("drop-a", "251808", { amount: "$200", invoiceDate: "2026-07-01" }),
+      job("qbo-251808", "251808", { amount: "$100" }),
+      job("other-date", "251808", { amount: "$100", invoiceDate: "2026-08-01" }),
+      job("other-inv", "999", { amount: "$100" }),
+    ];
+    expect(planInvoiceDedupRemoval(jobs, "251808", "keep").sort()).toEqual(["drop-a", "qbo-251808"]);
   });
 });

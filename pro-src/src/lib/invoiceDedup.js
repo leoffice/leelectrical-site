@@ -108,7 +108,7 @@ export function shouldPromptInvoiceDedup(a, b) {
 export function planExactInvoiceAutoDedup(jobs) {
   const byInv = new Map();
   for (const j of jobs || []) {
-    if (!j || j._archived || j._deleted) continue;
+    if (!j || j._archived || j._deleted || j._dedupeRemoved) continue;
     const no = String(j.invoiceNo || "").trim();
     if (!no) continue;
     if (!byInv.has(no)) byInv.set(no, []);
@@ -175,7 +175,7 @@ export function qboStubJobIds(jobs, invoiceNo, keepJobId) {
   const keep = String(keepJobId || "");
   return (jobs || [])
     .filter((j) => {
-      if (!j || j._archived || j._deleted) return false;
+      if (!j || j._archived || j._deleted || j._dedupeRemoved) return false;
       if (String(j.id) === keep) return false;
       if (String(j.invoiceNo || "").trim() !== no) return false;
       return String(j.id || "").startsWith("qbo-");
@@ -183,11 +183,46 @@ export function qboStubJobIds(jobs, invoiceNo, keepJobId) {
     .map((j) => j.id);
 }
 
+/**
+ * Soft-delete patch that sticks through mergeJobs even when the row has an
+ * invoice # (money-keep would otherwise resurrect it → Remove duplicate no-op).
+ */
+export function invoiceDedupRemovalPatch(now = new Date()) {
+  const iso = typeof now === "string" ? now : now.toISOString();
+  return { _deleted: true, _dedupeRemoved: true, deletedAt: iso, _archived: true };
+}
+
+/**
+ * Every other active job sharing this invoice # that should be removed with the
+ * keeper — skips different-date pairs (those are legitimately separate).
+ */
+export function planInvoiceDedupRemoval(jobs, invoiceNo, keepJobId) {
+  const no = String(invoiceNo || "").trim();
+  const keep = String(keepJobId || "");
+  if (!no || !keep) return [];
+  const keepJob = (jobs || []).find((j) => j && String(j.id) === keep) || null;
+  const keepDate = keepJob ? jobInvoiceDateKey(keepJob) : "";
+  const drops = [];
+  const seen = new Set();
+  for (const j of jobs || []) {
+    if (!j || j._archived || j._deleted || j._dedupeRemoved) continue;
+    const id = String(j.id || "");
+    if (!id || id === keep || seen.has(id)) continue;
+    if (String(j.invoiceNo || "").trim() !== no) continue;
+    const otherDate = jobInvoiceDateKey(j);
+    // Different dated invoices with the same # stay — Separate invoices territory.
+    if (keepDate && otherDate && keepDate !== otherDate) continue;
+    seen.add(id);
+    drops.push(id);
+  }
+  return drops;
+}
+
 /** First pair of active jobs that share an invoice number. */
 export function findDuplicateInvoiceSuggestion(jobs) {
   const byInv = new Map();
   for (const j of jobs || []) {
-    if (!j || j._archived || j._deleted) continue;
+    if (!j || j._archived || j._deleted || j._dedupeRemoved) continue;
     const no = String(j.invoiceNo || "").trim();
     if (!no) continue;
     if (!byInv.has(no)) byInv.set(no, []);

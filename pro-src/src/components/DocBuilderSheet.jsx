@@ -2082,10 +2082,33 @@ export default function DocBuilderSheet({
           } catch (err) {
             res = { ok: false, error: String(err?.message || err) };
           }
-          const pdfB64 = res?.pdfB64 || "";
-          const filename =
+          // Host retry needs the PDF bytes. If the client send never built one
+          // (missing helper / early throw), build it here so we never queue
+          // "pdfB64 missing" dead commands (open blocker class).
+          let pdfB64 = res?.pdfB64 || "";
+          let filename =
             res?.filename ||
             `${kind === "estimate" ? "Estimate" : "Invoice"}-${no || "document"}.pdf`;
+          if (!pdfB64) {
+            try {
+              const { buildInvoicePdfFromJob, buildEstimatePdfFromJob } = await import(
+                "../lib/invoicePdf.js"
+              );
+              const blob =
+                kind === "estimate"
+                  ? await buildEstimatePdfFromJob(pdfJob)
+                  : await buildInvoicePdfFromJob(pdfJob);
+              if (blob) {
+                const buf = await blob.arrayBuffer();
+                const bytes = new Uint8Array(buf);
+                let bin = "";
+                for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                pdfB64 = btoa(bin);
+              }
+            } catch {
+              /* leave empty — toast below */
+            }
+          }
           // Strip heavy job history for the command bus — PDF is already attached.
           const slimJob = {
             id: pdfJob.id,
@@ -2196,7 +2219,11 @@ export default function DocBuilderSheet({
             return;
           }
           // Host finishes via Resend retry or office Gmail (full layout when html/viewLink present).
-          if (pdfB64 || !res) {
+          // Never queue a host send without PDF bytes — that is a guaranteed fail.
+          if (pdfB64) {
+            // Ensure payload carries the bytes we just built (may have been empty above).
+            payload.pdfB64 = pdfB64;
+            payload.filename = filename;
             await enqueue(
               "send_" + kind,
               jobId,

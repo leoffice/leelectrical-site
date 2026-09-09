@@ -6,7 +6,9 @@ import {
   dismissInvoicePair,
   findDuplicateInvoiceSuggestion,
   invoiceCompareRows,
+  invoiceDedupRemovalPatch,
   pickKeeperJob,
+  planInvoiceDedupRemoval,
 } from "../lib/invoiceDedup.js";
 
 export default function InvoiceDedupPrompt() {
@@ -36,13 +38,29 @@ export default function InvoiceDedupPrompt() {
   const merge = async () => {
     if (busy) return;
     setBusy(true);
-    const keeper = pickKeeperJob(sug.a.job, sug.b.job);
-    const drop = keeper.id === sug.a.job.id ? sug.b.job : sug.a.job;
-    await patchAndSave(drop.id, { _deleted: true });
-    dismissInvoicePair(sug.invoiceNo, sug.a.job.id, sug.b.job.id);
-    setBusy(false);
-    setTick((t) => t + 1);
-    showToast("Removed duplicate — kept " + (keeper.title || keeper.customer || keeper.id));
+    try {
+      const keeper = pickKeeperJob(sug.a.job, sug.b.job);
+      const dropIds = planInvoiceDedupRemoval(jobs, sug.invoiceNo, keeper.id);
+      const patch = invoiceDedupRemovalPatch();
+      // Force-tombstone every extra row for this invoice # so money-keep cannot
+      // resurrect them and the prompt does not immediately reappear.
+      await Promise.all(dropIds.map((id) => patchAndSave(id, patch)));
+      for (const id of dropIds) {
+        dismissInvoicePair(sug.invoiceNo, keeper.id, id);
+      }
+      dismissInvoicePair(sug.invoiceNo, sug.a.job.id, sug.b.job.id);
+      const n = dropIds.length;
+      showToast(
+        n > 1
+          ? "Removed " + n + " duplicates — kept " + (keeper.title || keeper.customer || keeper.id)
+          : "Removed duplicate — kept " + (keeper.title || keeper.customer || keeper.id)
+      );
+    } catch (e) {
+      showToast("Could not remove duplicate — " + ((e && e.message) || "try again"));
+    } finally {
+      setBusy(false);
+      setTick((t) => t + 1);
+    }
   };
 
   return (
@@ -78,7 +96,9 @@ export default function InvoiceDedupPrompt() {
           data-testid="invoice-dedup-merge"
         >
           <span className="block text-sm font-bold">Remove duplicate</span>
-          <span className="block text-xs text-white/85 mt-0.5">Keeps the job with more payment/QBO data</span>
+          <span className="block text-xs text-white/85 mt-0.5">
+            Removes every extra row for this invoice # — keeps the one with more payment/QBO data
+          </span>
         </button>
         <button
           type="button"

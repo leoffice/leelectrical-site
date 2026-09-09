@@ -202,18 +202,29 @@ function isPaidPermitRenewKeepVisible(o) {
   return isMoneyOrInvoiceKeepVisible(o);
 }
 
+/** Intentional invoice-dedupe / stub cleanup — soft-delete must stick even when
+ *  the row has an invoice # (otherwise Remove duplicate is a no-op and the
+ *  prompt keeps coming back). Accidental deletes still respect money-keep. */
+export function isDedupeForceRemoved(o) {
+  return !!(o && (o._dedupeRemoved || o._forceDeleted));
+}
+
 /** Merge the base jobs list with the ov overlay:
  *  - overlay patches win over base fields
  *  - overlay-only jobs included when _new:true
  *  - _deleted jobs are dropped; _archived jobs are KEPT (flag intact) so the
  *    UI can offer an Archive view with restore.
  *  - Exception (Levi 2026-08-11): payment / confirmed invoice / paid renew
- *    stay visible even if `_deleted` — money & invoices must not vanish. */
+ *    stay visible even if `_deleted` — money & invoices must not vanish.
+ *  - Exception to the exception (Levi 2026-09-09): `_dedupeRemoved` / intentional
+ *    duplicate cleanup always drops the row. */
 export function mergeJobs(baseJobs, ov) {
   const overlay = ov || {};
   const hardDeleted = (id) => {
     const o = overlay[id];
     if (!o || !o._deleted) return false;
+    // Intentional dedupe removal always wins over money-keep
+    if (isDedupeForceRemoved(o)) return true;
     // Money / invoice always wins over soft-delete
     if (isMoneyOrInvoiceKeepVisible(o)) return false;
     return true;
@@ -225,9 +236,11 @@ export function mergeJobs(baseJobs, ov) {
     seen.add(b.id);
     if (hardDeleted(b.id)) continue;
     const merged = applyOverlay(b, reconcileStaleDocOverlay(b, overlay[b.id]));
+    const forceGone = isDedupeForceRemoved(overlay[b.id]) || isDedupeForceRemoved(merged);
+    if (forceGone && (overlay[b.id]?._deleted || merged._deleted)) continue;
     const keep =
       isMoneyOrInvoiceKeepVisible(overlay[b.id] || {}) || isMoneyOrInvoiceKeepVisible(merged);
-    if ((overlay[b.id]?._deleted || merged._deleted) && keep) {
+    if ((overlay[b.id]?._deleted || merged._deleted) && keep && !forceGone) {
       merged._deleted = false;
       merged._archived = false;
       if (merged.deletedAt) merged.deletedAt = "";
@@ -261,7 +274,7 @@ export function mergeJobs(baseJobs, ov) {
     j.id = id;
     // Recover visibility flag so later thin patches don't drop the row again.
     if (isLocalId && !j._new) j._new = true;
-    if ((o._deleted || j._deleted) && keepMoney) {
+    if ((o._deleted || j._deleted) && keepMoney && !isDedupeForceRemoved(o) && !isDedupeForceRemoved(j)) {
       j._deleted = false;
       j._archived = false;
       j.deletedAt = "";

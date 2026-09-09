@@ -67,7 +67,7 @@ export function countMergePairs(jobs) {
 export function countInvoiceDupes(jobs) {
   const byInv = new Map();
   for (const j of jobs || []) {
-    if (!j || j._archived || j._deleted) continue;
+    if (!j || j._archived || j._deleted || j._dedupeRemoved) continue;
     const no = String(j.invoiceNo || "").trim();
     if (!no) continue;
     if (!byInv.has(no)) byInv.set(no, []);

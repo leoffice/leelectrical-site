@@ -10,7 +10,7 @@ import {
 import { DOC_SYNC_COMMAND_TYPES, docSyncFailurePatch } from "../lib/docSync.js";
 import { briefTitlePatch } from "../lib/changeOrder.js";
 import { todayStr } from "../lib/format.js";
-import { qboStubJobIds } from "../lib/invoiceDedup.js";
+import { invoiceDedupRemovalPatch, qboStubJobIds } from "../lib/invoiceDedup.js";
 
 const DOC_FAIL_SEEN_KEY = "le-pro-doc-fail-seen";
 
@@ -89,8 +89,10 @@ export default function DocConfirmWatcher() {
       patchAndSave(c.jobId, patch).catch(() => {});
 
       if (kind === "invoice") {
+        // Force tombstone — plain _deleted is resurrected for any invoice #.
+        const stubPatch = invoiceDedupRemovalPatch();
         for (const stubId of qboStubJobIds(jobs, no, c.jobId)) {
-          patchAndSave(stubId, { _deleted: true }).catch(() => {});
+          patchAndSave(stubId, stubPatch).catch(() => {});
         }
       }
 
