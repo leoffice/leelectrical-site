@@ -103,7 +103,7 @@ export function reqCompanyName() {
  * config is live — this is no longer a fixed LE address.
  *
  * Kept deliberately separate from the invoice header block: LE's requisitions
- * go out under a different trading name, suite and mailbox (see
+ * go out under the contractor name Martin Dorkin, suite and mailbox (see
  * tenantProfile.js). Do not collapse them onto profile.companyName/street/phone.
  *
  * Print order: company (bold) → street → suite → city → phone + email on one line.

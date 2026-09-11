@@ -45,7 +45,7 @@ afterEach(asLE);
 describe("LE keeps its exact requisition billing block", () => {
   it("uses the LE contractor name and Suite 297 address", () => {
     asLE();
-    expect(DEFAULT_REQ_COMPANY_NAME).toBe("LE Electrical");
+    expect(DEFAULT_REQ_COMPANY_NAME).toBe("Martin Dorkin");
     expect(REQ_BILLING.addressLines).toEqual([
       "383 Kingston Avenue",
       "Suite 297",
@@ -53,6 +53,14 @@ describe("LE keeps its exact requisition billing block", () => {
     ]);
     expect(REQ_BILLING.phone).toBe("718-594-1850");
     expect(REQ_BILLING.email).toBe("LE@LEelectrical.US");
+  });
+
+  it("signs requisition email once when signer and contractor are the same", () => {
+    asLE();
+    const email = buildRequisitionEmail({ project: { name: "Job" }, requisition: {} });
+    const text = JSON.stringify(email);
+    expect(text).toContain("Martin Dorkin");
+    expect(text).not.toMatch(/Martin Dorkin \/ Martin Dorkin/);
   });
 });
 
@@ -72,7 +80,7 @@ describe("another tenant reads its own billing block", () => {
         email: REQ_BILLING.email,
       },
     });
-    for (const leak of ["LE Electrical", "Kingston", "594-1850", "LEelectrical"]) {
+    for (const leak of ["LE Electrical", "Martin Dorkin", "Kingston", "594-1850", "LEelectrical"]) {
       expect(blob).not.toContain(leak);
     }
   });

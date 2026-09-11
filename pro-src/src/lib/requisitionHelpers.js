@@ -33,7 +33,10 @@ export let REQUISITION_EMAIL_SIGNATURE = "";
 export function requisitionEmailSignature() {
   const profile = activeTenantConfig()?.profile || {};
   const req = { ...DEFAULT_PROFILE.requisition, ...(profile.requisition || {}) };
-  const who = [req.signerName, req.companyName || reqCompanyName()].filter(Boolean).join(" / ");
+  const names = [req.signerName, req.companyName || reqCompanyName()]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  const who = [...new Set(names)].join(" / ");
   const office = profile.email || profile.officeEmail || "";
   const sig = ["Thank you,", who, office].filter(Boolean).join("\n");
   REQUISITION_EMAIL_SIGNATURE = sig;

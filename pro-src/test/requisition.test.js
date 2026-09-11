@@ -421,6 +421,18 @@ describe("requisitionPdf", () => {
     expect(blob.size).toBeGreaterThan(500);
   });
 
+  it("prints Martin Dorkin as contractor, not LE Electrical", async () => {
+    const project = await seedBaezProject();
+    const req = createRequisitionRecord(project, {
+      ...project,
+      items: project.items.slice(0, 2).map((it) => ({ ...it, completedPct: 10 })),
+    });
+    expect(req.companyName).toBe("Martin Dorkin");
+    const text = await buildRequisitionPdf(project, req).text();
+    expect(text).toContain("Martin Dorkin");
+    expect(text).not.toContain("LE Electrical");
+  });
+
   it("uses editable company name and billing block, not VIA engineer", async () => {
     const project = { ...(await seedBaezProject()), companyName: "BLZ Electric" };
     const req = createRequisitionRecord(project, {

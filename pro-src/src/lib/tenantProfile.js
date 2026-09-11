@@ -8,11 +8,11 @@
  * same invoice, estimate and requisition output as before.
  *
  * Where a call site historically used DIFFERENT wording (the requisition
- * billing block names "LE Electrical" and a Suite 297 address; the four copies
- * of the payment-instruction text had drifted), that variant is preserved as
- * its own field rather than collapsed onto the shared one. Unifying them
- * changes customer-facing documents and belongs in its own reviewable change,
- * not in the config plumbing.
+ * billing block names the contractor "Martin Dorkin" with a Suite 297
+ * address; the four copies of the payment-instruction text had drifted),
+ * that variant is preserved as its own field rather than collapsed onto the
+ * shared one. Unifying them changes customer-facing documents and belongs
+ * in its own reviewable change, not in the config plumbing.
  */
 
 export const DEFAULT_PROFILE = {
@@ -120,11 +120,12 @@ export const DEFAULT_PROFILE = {
 
   /**
    * AIA G702/G703 requisition billing block. Intentionally its own set of
-   * values — LE's requisitions go out under "LE Electrical" with a Suite 297
+   * values — LE's requisitions go out under "Martin Dorkin" with a Suite 297
    * address and a different mailbox from the invoice header.
+   * Contractor name Levi 2026-09-11: Martin Dorkin (was "LE Electrical").
    */
   requisition: {
-    companyName: "LE Electrical",
+    companyName: "Martin Dorkin",
     addressLines: ["383 Kingston Avenue", "Suite 297", "Brooklyn, New York 11213"],
     phone: "718-594-1850",
     email: "LE@LEelectrical.US",
