@@ -28,6 +28,17 @@ import {
   matchDocs,
   publicDoc,
   ymdAddDays,
+  lookupPhoneFrom,
+  spokenPhone,
+  shortAddress,
+  spokenConfirm,
+  isPlaceholderName,
+  dialWasMiss,
+  sanitizeApt,
+  shouldBookFromWebhook,
+  findExistingHelenBook,
+  helenSlotKey,
+  eventMs,
 } from "../../netlify/functions/lib/helenIntake.mjs";
 
 describe("helenIntake", () => {
@@ -37,13 +48,53 @@ describe("helenIntake", () => {
     expect(last10("+1 (219) 614-0913")).toBe("2196140913");
   });
 
+  it("reads caller ID from Bland from/phone_number when phone is empty", () => {
+    expect(lookupPhoneFrom({ from: "+16469207217" })).toBe("+16469207217");
+    expect(lookupPhoneFrom({ phone_number: "6469207217" })).toBe("6469207217");
+    expect(lookupPhoneFrom({ phone: "2196140913", from: "+16469207217" })).toBe("2196140913");
+    expect(spokenPhone("+16469207217")).toBe("646 920 7217");
+    expect(shortAddress("189 Windzer Way, Hillsdale, New Jersey 07205")).toBe("189 Windzer Way");
+    expect(isPlaceholderName("Caller")).toBe(true);
+    expect(isPlaceholderName("Levy Kumer")).toBe(false);
+    expect(
+      spokenConfirm({
+        found: true,
+        name: "Levy Kumer",
+        address: "189 Windzer Way, Hillsdale NJ",
+        callerId: "+16469207217",
+        byName: true,
+      }),
+    ).toBe("I see from your caller ID. Am I talking to Levy Kumer? Are you calling regarding 189 Windzer Way, or is this a new service?");
+    expect(
+      spokenConfirm({
+        found: true,
+        name: "",
+        address: "189 Windzer Way, Hillsdale NJ",
+        callerId: "+16469207217",
+      }),
+    ).toBe("");
+    expect(
+      spokenConfirm({
+        found: true,
+        name: "Caller",
+        address: "189 Windzer Way",
+      }),
+    ).toBe("");
+  });
+
   it("parses clock hours the way Helen should say them", () => {
     expect(parseClock("10:00")).toEqual({ hour: 10, minute: 0 });
     expect(parseClock("11 AM")).toEqual({ hour: 11, minute: 0 });
     expect(parseClock("1:00 PM")).toEqual({ hour: 13, minute: 0 });
     expect(parseClock("9:30")).toEqual({ hour: 9, minute: 30 });
-    expect(spokenHour(11, 0)).toBe("11:00 AM");
-    expect(spokenHour(13, 0)).toBe("1:00 PM");
+    expect(spokenHour(11, 0)).toBe("11 am");
+    expect(spokenHour(13, 0)).toBe("1 pm");
+    expect(spokenHour(16, 0)).toBe("4 pm");
+    expect(spokenHour(9, 30)).toBe("9:30 am");
+    expect(dialWasMiss({ status: "no-answer" })).toBe(true);
+    expect(dialWasMiss({ status: "completed", durationSec: 8 })).toBe(true);
+    expect(dialWasMiss({ status: "completed", answeredBy: "machine_start" })).toBe(true);
+    expect(dialWasMiss({ status: "completed", durationSec: 45 })).toBe(false);
   });
 
   it("maps tomorrow and weekdays from a fixed today", () => {
@@ -57,6 +108,57 @@ describe("helenIntake", () => {
     expect(isClosedDay("2026-09-20")).toBe(true); // Sun
     expect(isClosedDay("2026-09-20", { emergencySunday: true })).toBe(false);
     expect(isClosedDay("2026-09-16")).toBe(false); // Wed
+  });
+
+  it("treats a pending Helen start without timezone as busy", () => {
+    const events = [{ start: "2026-09-16T09:30", end: "2026-09-16T10:30" }];
+    expect(eventMs(events[0])).toBeTruthy();
+    expect(slotBusy({ events, ymd: "2026-09-16", hour: 9, minute: 30 })).toBe(true);
+  });
+
+  it("does not re-book after the call already booked, and ignores a clock leaked into apt", () => {
+    expect(sanitizeApt("09:30")).toBe("");
+    expect(sanitizeApt("2B")).toBe("2B");
+    expect(shouldBookFromWebhook({ bookedOnCall: true, date: "2026-09-16", time: "09:30" })).toBe(false);
+    expect(shouldBookFromWebhook({ bookedOnCall: false, date: "2026-09-16", time: "09:30" })).toBe(true);
+    expect(shouldBookFromWebhook({ date: "", time: "" })).toBe(false);
+    const jobs = [
+      {
+        id: "local-1",
+        source: "helen",
+        phone: "12345678910",
+        personName: "Fold You",
+        helenSlot: "2026-09-16T09:30",
+        helenCallId: "dc9c",
+      },
+    ];
+    expect(
+      findExistingHelenBook(jobs, { phone: "12345678910", start: "2026-09-16T09:30" })?.id,
+    ).toBe("local-1");
+    expect(helenSlotKey({ phone: "12345678910", start: "2026-09-16T09:30" })).toContain("09:30");
+    const p = appointmentPayload({
+      name: "Fold You",
+      address: "189 Windsor Way",
+      apt: "09:30",
+      issue: "Can't find light switch",
+      start: "2026-09-16T09:30",
+    });
+    expect(p.location).toBe("189 Windsor Way");
+    expect(p.location).not.toMatch(/Apt/);
+    const lead = extractCallLead({
+      call_id: "dc9c",
+      from: "+16469207217",
+      analysis: {
+        name: "Fold You",
+        apt: "09:30",
+        preferred_date: "2026-09-16",
+        preferred_time: "09:30",
+        booked_on_call: true,
+      },
+    });
+    expect(lead.apt).toBe("");
+    expect(lead.bookedOnCall).toBe(true);
+    expect(shouldBookFromWebhook(lead)).toBe(false);
   });
 
   it("does not double-book an occupied hour", () => {
@@ -147,7 +249,8 @@ describe("helenIntake", () => {
     });
     expect(days[0].spoken).toContain("tomorrow, the 16th");
     expect(days[0].spoken).toContain("I have an appointment");
-    expect(days[0].spoken).toMatch(/between 9:30 and 12/);
+    expect(days[0].spoken).toMatch(/between 9 and 12/);
+    expect(days[0].spoken).not.toMatch(/4:00|9:30 AM|12:00/);
     expect(days[0].spoken).toMatch(/between 2 and 5/);
     expect(spokenWindowsLine(days)).toBe(days[0].spoken);
     expect(spokenDay("2026-09-16", "2026-09-15")).toBe("tomorrow, the 16th");

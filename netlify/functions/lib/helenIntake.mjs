@@ -15,6 +15,58 @@ export function phonesMatch(a, b) {
   return !!(x && y && x.length >= 7 && (x === y || x.endsWith(y) || y.endsWith(x)));
 }
 
+export function lookupPhoneFrom(body = {}) {
+  return String(
+    body.phone ||
+      body.caller_id ||
+      body.callerId ||
+      body.from ||
+      body.From ||
+      body.phone_number ||
+      "",
+  ).trim();
+}
+
+export function spokenPhone(phone) {
+  const d = last10(phone);
+  if (d.length !== 10) return "";
+  return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`;
+}
+
+export function isPlaceholderName(name) {
+  const n = String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  return !n || /^(caller|unknown|customer|test|n ?a|no name)$/.test(n);
+}
+
+export function shortAddress(addr) {
+  const s = String(addr || "")
+    .replace(/,/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  const m = s.match(
+    /^(\d+\s+[A-Za-z0-9.'-]+(?:\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|way|dr|drive|ln|lane|pl|place|ct|court|hwy|highway|pkwy|pkway|parkway|ter|terrace))?)/i,
+  );
+  return m ? m[1] : s.split(" ").slice(0, 3).join(" ");
+}
+
+export function spokenConfirm({ found, name, address, callerId, byName } = {}) {
+  if (!found) return "";
+  const spokenId = spokenPhone(callerId);
+  const who = isPlaceholderName(name) ? "" : String(name || "").trim();
+  const place = shortAddress(address);
+  // Name first. Never use the house number as the identity ("homeowner at 189").
+  if (!who) return "";
+  const bits = [];
+  if (byName && spokenId) bits.push(`I see from your caller ID.`);
+  bits.push(`Am I talking to ${who}?`);
+  if (place) bits.push(`Are you calling regarding ${place}, or is this a new service?`);
+  return bits.join(" ").trim();
+}
+
 export function namesLooseMatch(a, b) {
   const x = String(a || "")
     .toLowerCase()
@@ -138,12 +190,22 @@ export function parseDateWord(raw, todayYmd) {
   return "";
 }
 
+function parseNyDateTime(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return NaN;
+  const direct = Date.parse(s);
+  if (Number.isFinite(direct)) return direct;
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return NaN;
+  return Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4] || "00"}-04:00`);
+}
+
 export function eventMs(ev) {
   const startRaw = ev?.start || ev?.dateTime || "";
   const endRaw = ev?.end || "";
-  const start = Date.parse(startRaw);
+  const start = parseNyDateTime(startRaw);
   if (!Number.isFinite(start)) return null;
-  let end = Date.parse(endRaw);
+  let end = parseNyDateTime(endRaw);
   if (!Number.isFinite(end)) end = start + 60 * 60 * 1000;
   return { start, end };
 }
@@ -166,16 +228,37 @@ export function overlaps(a, b) {
 }
 
 export function spokenHour(hour, minute) {
-  const min = minute ? `:${pad2(minute)}` : ":00";
   const h12 = hour % 12 || 12;
-  const ap = hour >= 12 ? "PM" : "AM";
-  return `${h12}${min} ${ap}`;
+  const ap = hour >= 12 ? "pm" : "am";
+  if (minute) return `${h12}:${pad2(minute)} ${ap}`;
+  return `${h12} ${ap}`;
 }
 
-/** Clock without AM/PM — "9:30", "12", "2". */
+/** Clock without AM/PM — "9:30", "12", "2". Never "4:00". */
 export function spokenHourShort(hour, minute) {
   const h12 = hour % 12 || 12;
   return minute ? `${h12}:${pad2(minute)}` : `${h12}`;
+}
+
+function spokenWindowBit(w) {
+  if (w.start.time === w.end.time) return `at ${w.start.spokenShort}`;
+  return `${w.start.spokenShort} to ${w.end.spokenShort}`;
+}
+
+/** True when a Dial to Levi was voicemail / miss — do not hang up the caller. */
+export function dialWasMiss({ status, durationSec, answeredBy } = {}) {
+  const st = String(status || "").toLowerCase();
+  const by = String(answeredBy || "").toLowerCase();
+  if (by.startsWith("machine") || by === "fax") return true;
+  if (["busy", "no-answer", "failed", "canceled", "machine", "timeout"].includes(st)) return true;
+  const dur = Number(durationSec) || 0;
+  if (st === "completed" && dur > 0 && dur < 18) return true;
+  return false;
+}
+
+/** Human window speech — "9", "2", "4". Levi: 9 to 12, not 9:30 AM. */
+export function spokenHourHuman(hour, _minute) {
+  return String(hour % 12 || 12);
 }
 
 export function spokenOrdinal(n) {
@@ -336,8 +419,8 @@ export function openWindows({
     }
     const winBits = windows.map((w) =>
       w.start.time === w.end.time
-        ? `at ${w.start.spokenShort}`
-        : `between ${w.start.spokenShort} and ${w.end.spokenShort}`
+        ? `at ${spokenHourHuman(w.start.hour)}`
+        : `between ${spokenHourHuman(w.start.hour)} and ${spokenHourHuman(w.end.hour)}`
     );
     const day = spokenDay(ymd, today);
     let spoken = "";
@@ -359,7 +442,7 @@ export function openWindows({
       windows: windows.map((w) => ({
         start: w.start.time,
         end: w.end.time,
-        spoken: w.start.time === w.end.time ? `at ${w.start.spokenShort}` : `between ${w.start.spokenShort} and ${w.end.spokenShort}`,
+        spoken: w.start.time === w.end.time ? `at ${spokenHourHuman(w.start.hour)}` : `between ${spokenHourHuman(w.start.hour)} and ${spokenHourHuman(w.end.hour)}`,
       })),
       booked: booked.map((b) => ({ time: b.time, spoken: b.spoken })),
       spoken,
@@ -472,6 +555,45 @@ export function publicJob(j) {
   };
 }
 
+/** Drop Bland analysis leaking a clock hour into the apartment field. */
+export function sanitizeApt(apt) {
+  const s = String(apt || "").trim();
+  if (!s) return "";
+  if (/^\d{1,2}:\d{2}$/.test(s)) return "";
+  if (/^(am|pm)$/i.test(s)) return "";
+  return s;
+}
+
+export function helenSlotKey({ phone = "", start = "", callId = "" } = {}) {
+  const hm = String(start || "").replace(" ", "T").slice(0, 16);
+  const p = last10(phone) || "nophone";
+  if (callId) return `helen-cal-${String(callId).slice(0, 36)}`;
+  return `helen-cal-${p}-${hm}`;
+}
+
+export function findExistingHelenBook(jobs = [], { phone = "", start = "", callId = "", name = "" } = {}) {
+  const startKey = String(start || "").replace(" ", "T").slice(0, 16);
+  const p = last10(phone);
+  const who = String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  return (jobs || []).find((j) => {
+    if (!j || j._archived || j._deleted) return false;
+    if (callId && String(j.helenCallId || "") === String(callId)) return true;
+    const slot = String(j.helenSlot || j.start || "").replace(" ", "T").slice(0, 16);
+    if (!startKey || slot !== startKey) return false;
+    if (p && phonesMatch(j.phone, phone)) return true;
+    const hay = [j.customer, j.personName, j.businessName].filter(Boolean).join(" ").toLowerCase();
+    return !!(who && hay && namesLooseMatch(hay, who));
+  }) || null;
+}
+
+export function shouldBookFromWebhook(lead = {}) {
+  if (lead.bookedOnCall) return false;
+  return !!(lead.date && lead.time);
+}
+
 export function appointmentPayload({
   name,
   phone,
@@ -491,7 +613,8 @@ export function appointmentPayload({
   colorId,
 }) {
   const cust = String(name || "").trim() || "Caller";
-  const loc = [address, apt ? `Apt ${apt}` : ""].filter(Boolean).join(", ");
+  const unit = sanitizeApt(apt);
+  const loc = [address, unit ? `Apt ${unit}` : ""].filter(Boolean).join(", ");
   const lines = [`Customer: ${cust}`];
   if (phone) lines.push(`Phone: ${phone}`);
   if (email) lines.push(`Email: ${email}`);
@@ -557,10 +680,11 @@ export function extractCallLead(body = {}) {
     phone: String(analysis.phone || from || "").trim(),
     email: String(analysis.email || body.email || "").trim(),
     address: String(analysis.address || body.address || "").trim(),
-    apt: String(analysis.apt || body.apt || "").trim(),
+    apt: sanitizeApt(analysis.apt || body.apt || ""),
     issue: String(issue).trim(),
     date: String(analysis.preferred_date || analysis.date || body.date || "").trim(),
     time: String(analysis.preferred_time || analysis.time || body.time || "").trim(),
+    bookedOnCall: !!(analysis.booked_on_call || body.bookedOnCall || body.booked_on_call),
     companyName: String(analysis.company_name || body.companyName || "").trim(),
     billingName: String(analysis.billing_name || body.billingName || "").trim(),
     billingAddress: String(analysis.billing_address || body.billingAddress || "").trim(),
@@ -599,10 +723,12 @@ export function leadJob({
   superPhone,
   lockbox,
   accessNotes,
+  callId,
 }) {
   const id = jobId || `local-${Date.now()}`;
   const cust = String(name || "").trim() || "Caller";
-  const loc = [address, apt ? `Apt ${apt}` : ""].filter(Boolean).join(", ");
+  const unit = sanitizeApt(apt);
+  const loc = [address, unit ? `Apt ${unit}` : ""].filter(Boolean).join(", ");
   const ymd = String(start || "").slice(0, 10);
   const mgmt = isManagementName(companyName) || isManagementName(cust);
   return {
@@ -643,6 +769,8 @@ export function leadJob({
       text: issue || "Helen service call",
     },
     source: "helen",
+    helenSlot: String(start || "").replace(" ", "T").slice(0, 16),
+    helenCallId: String(callId || "").trim(),
     calEventId: `pending-helen-${id}`,
   };
 }
