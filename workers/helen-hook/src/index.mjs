@@ -3,20 +3,30 @@
  * Tools can hit this worker (window phrasing + management flags) or Netlify directly.
  */
 import {
+  canCreateCustomer,
+  customerRecord,
   eventsOnDay,
   isManagementName,
+  last10,
+  matchDocs,
+  moneySpeak,
   nyParts,
   openWindows,
   parseClock,
   parseColor,
   parseDateWord,
+  parseMoney,
   publicAppointment,
+  publicDoc,
+  spokenDocs,
   spokenWindowsLine,
 } from "../../../netlify/functions/lib/helenIntake.mjs";
 
 const HELEN = "https://leelectrical.us/.netlify/functions/helen";
 const CAL = "https://leelectrical.us/.netlify/functions/calendar";
 const CMD = "https://leelectrical.us/.netlify/functions/command";
+const JOBS = "https://leelectrical.us/.netlify/functions/jobsdata";
+const STATE = "https://leelectrical.us/.netlify/functions/state";
 const KEY = "le-helen-7391";
 const ADMIN_PIN = "77070";
 const HELEN_DID = "+13203857608";
@@ -41,6 +51,36 @@ const TOOL_OPS = new Set([
   "color",
   "delete",
   "manage",
+  "create",
+  "create_customer",
+  "customer",
+  "invoices",
+  "docs",
+  "listdocs",
+  "list_invoices",
+  "edit_invoice",
+  "update_invoice",
+  "send",
+  "send_invoice",
+  "send_estimate",
+  "send_pay",
+  "payment_link",
+]);
+const BILLING_OPS = new Set([
+  "create",
+  "create_customer",
+  "customer",
+  "invoices",
+  "docs",
+  "listdocs",
+  "list_invoices",
+  "edit_invoice",
+  "update_invoice",
+  "send",
+  "send_invoice",
+  "send_estimate",
+  "send_pay",
+  "payment_link",
 ]);
 
 function json(o, status = 200) {
@@ -254,7 +294,25 @@ async function handleTool(body) {
   const op = String(flat.op || flat.action || "").toLowerCase();
   if (op === "lookup" || op === "") {
     const result = await helen("lookup", flat);
-    return json(enhanceLookup(result.body || {}), result.status >= 400 ? result.status : 200);
+    const enhanced = enhanceLookup(result.body || {});
+    if (enhanced.found && !enhanced.spoken_invoices) {
+      try {
+        const jobs = await fetchJobs();
+        const invoices = matchDocs(jobs, {
+          phone: flat.phone || flat.phone_number || "",
+          name: flat.name || "",
+          email: flat.email || "",
+        })
+          .map(publicDoc)
+          .filter(Boolean)
+          .slice(0, 8);
+        enhanced.invoices = invoices;
+        enhanced.spoken_invoices = spokenDocs(invoices);
+      } catch {
+        /* lookup still useful without docs */
+      }
+    }
+    return json(enhanced, result.status >= 400 ? result.status : 200);
   }
   if (op === "slots" || op === "checkslots") return handleSlots(flat);
   if (op === "book" || op === "bookappointment" || op === "save" || op === "save_lead" || op === "savelead") {
@@ -265,7 +323,234 @@ async function handleTool(body) {
   if (op === "edit" || op === "update" || op === "color" || op === "delete" || op === "manage") {
     return handleManage(flat);
   }
+  if (BILLING_OPS.has(op)) {
+    const result = await helen(op, flat);
+    const body = result.body || {};
+    if (result.status < 400 && body && body.error !== "unknown op") {
+      return json(body, result.status);
+    }
+    return handleBilling(op, flat);
+  }
   return null;
+}
+
+async function fetchJson(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const text = await r.text();
+  try {
+    return { status: r.status, body: JSON.parse(text) };
+  } catch {
+    return { status: r.status, body: { ok: false, error: text.slice(0, 200) } };
+  }
+}
+
+async function fetchJobs() {
+  const r = await fetchJson(`${JOBS}?cb=${Date.now()}`);
+  return Array.isArray(r.body && r.body.jobs) ? r.body.jobs : [];
+}
+
+async function handleBilling(op, body) {
+  if (op === "create" || op === "create_customer" || op === "customer") {
+    const rec = customerRecord(body);
+    if (!canCreateCustomer(body)) {
+      return json({
+        ok: false,
+        created: false,
+        error: "need_name_phone",
+        message: "Need a name and a phone to create the customer.",
+      });
+    }
+    const saved = await helen("save", body);
+    const b = saved.body || {};
+    const ok = !!(b.ok || b.saved);
+    return json({
+      ok,
+      created: ok ? b.created !== false : false,
+      existing: !!(b.existing || (ok && b.created === false)),
+      found: ok,
+      jobId: b.jobId || "",
+      name: rec.personName || rec.name,
+      email: rec.email || "",
+      phone: rec.phone || "",
+      address: rec.address || rec.billingAddress || "",
+      message: b.message || (ok ? "Saved as a new customer in LE Pro." : "Could not save the customer."),
+    });
+  }
+
+  const jobs = await fetchJobs();
+  const query = {
+    phone: body.phone || body.phone_number || "",
+    name: body.name || "",
+    email: body.email || "",
+    invoiceNo: body.invoiceNo || body.invoice || body.no || "",
+    estimateNo: body.estimateNo || body.estimate || "",
+    jobId: body.jobId || "",
+  };
+
+  if (op === "invoices" || op === "docs" || op === "listdocs" || op === "list_invoices") {
+    const invoices = matchDocs(jobs, query).map(publicDoc).filter(Boolean).slice(0, 8);
+    const spoken = spokenDocs(invoices);
+    return json({
+      ok: true,
+      count: invoices.length,
+      invoices,
+      spoken,
+      spoken_invoices: spoken,
+      message: spoken,
+    });
+  }
+
+  const hits = matchDocs(jobs, query);
+  const job = hits[0];
+  if (!job) {
+    return json({
+      ok: false,
+      error: "not_found",
+      message: "I could not find that invoice or estimate in LE Pro.",
+    });
+  }
+  const doc = publicDoc(job);
+  const kindWanted =
+    op === "send_estimate" || String(body.kind || "").toLowerCase() === "estimate"
+      ? "estimate"
+      : "invoice";
+
+  if (op === "edit_invoice" || op === "update_invoice") {
+    if (!adminOk(body)) {
+      return json({
+        ok: false,
+        error: "admin_pin",
+        message: "Office PIN required to edit an invoice.",
+      });
+    }
+    const patch = { id: job.id };
+    if (body.amount != null && body.amount !== "") patch.amount = parseMoney(body.amount);
+    if (body.email) patch.email = String(body.email).trim();
+    if (body.title) patch.title = String(body.title).trim();
+    if (body.notes) patch.notes = String(body.notes);
+    if (Object.keys(patch).length <= 1) {
+      return json({ ok: false, error: "need_fields", message: "Need an amount, email, title, or notes to change." });
+    }
+    await fetchJson(JOBS, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "merge", jobs: [patch] }),
+    });
+    await fetchJson(STATE, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: job.id, patch }),
+    });
+    const next = publicDoc({ ...job, ...patch });
+    return json({
+      ok: true,
+      updated: true,
+      jobId: job.id,
+      invoice: next,
+      spoken: next && next.spoken,
+      message: next ? `Updated. ${next.spoken}.` : "Invoice updated in LE Pro.",
+    });
+  }
+
+  const email = String(body.email || job.email || "").trim();
+  const emailChanged =
+    email && job.email && email.toLowerCase() !== String(job.email).toLowerCase();
+  if (emailChanged && !adminOk(body)) {
+    return json({
+      ok: false,
+      error: "admin_pin",
+      message: "Office PIN required to send to a different email than the one on file.",
+    });
+  }
+  if (!email) {
+    return json({
+      ok: false,
+      error: "need_email",
+      message: "Need an email on file to send this.",
+    });
+  }
+  const no = kindWanted === "estimate" ? job.estimateNo : job.invoiceNo;
+  if (!no) {
+    return json({
+      ok: false,
+      error: kindWanted === "estimate" ? "no_estimate" : "no_invoice",
+      message: `There is no ${kindWanted} number on this job yet.`,
+    });
+  }
+  const subject =
+    kindWanted === "estimate"
+      ? `Estimate #${no} from BLZ Electric`
+      : `Invoice #${no} from BLZ Electric`;
+  const linkHint =
+    kindWanted === "estimate"
+      ? `Open LE Pro or reply to this email for estimate #${no}.`
+      : `Pay invoice #${no} from the link the office is sending.`;
+  const message = [
+    "Hello,",
+    "",
+    kindWanted === "estimate"
+      ? `Here is a copy of estimate #${no} for ${moneySpeak(job.amount)}.`
+      : `Here is invoice #${no} for ${moneySpeak(job.amount)}${
+          parseMoney(job.openBalance) > 0.01 ? `, balance ${moneySpeak(job.openBalance)}` : ""
+        }.`,
+    linkHint,
+    "",
+    "Thank you,",
+    "BLZ Electric",
+  ].join("\n");
+  if (body.dry || body.dryRun) {
+    return json({
+      ok: true,
+      sent: false,
+      queued: false,
+      dry: true,
+      kind: kindWanted,
+      no,
+      email,
+      spoken: doc ? doc.spoken : "",
+      message: `Would send ${kindWanted} ${no} to ${email}.`,
+    });
+  }
+
+  const enq = await enqueueCmd({
+    type: "send_customer_email",
+    lane: "deterministic",
+    jobId: job.id,
+    idempotencyKey: `helen-send-${kindWanted}-${no}-${email}-${Date.now()}`,
+    payload: {
+      email,
+      subject,
+      message,
+      invoiceNo: job.invoiceNo || "",
+      estimateNo: job.estimateNo || "",
+      includePaymentLink: kindWanted === "invoice",
+      docSource: "local",
+    },
+  });
+  if (kindWanted === "invoice") {
+    await enqueueCmd({
+      type: "payment_link",
+      lane: "deterministic",
+      jobId: job.id,
+      idempotencyKey: `helen-paylink-${no}-${Date.now()}`,
+      payload: {
+        invoiceNo: no,
+        amount: job.openBalance || job.amount || "",
+        customer: job.customer || "",
+        email,
+      },
+    });
+  }
+  return json({
+    ok: !!(enq && enq.ok),
+    sent: !!(enq && enq.ok),
+    queued: true,
+    kind: kindWanted,
+    no,
+    email,
+    spoken: doc ? doc.spoken : "",
+    message: `Sending ${kindWanted} ${no} to ${email}.`,
+  });
 }
 
 function digits(n) {
@@ -334,6 +619,7 @@ async function twilioRedirectToLevi(env, from) {
     calls.find((c) => c.to === TWILIO_DID) ||
     null;
   if (!parent || !parent.sid) return { ok: false, error: "no_live_twilio_call", n: calls.length };
+  if (sameLineAsLevi(parent.from || from)) return { ok: false, error: "same_line" };
   const twiml = `<Response><Dial callerId="${xmlEsc(parent.from || (wantFrom ? `+1${wantFrom}` : TWILIO_DID))}" timeout="25" answerOnBridge="true"><Number>${LEVI_DID}</Number></Dial></Response>`;
   const body = new URLSearchParams({ Twiml: twiml });
   const upd = await fetch(
@@ -390,10 +676,29 @@ function authorized(req, params) {
   return !k || k === KEY;
 }
 
-function dialLevi(from) {
-  const caller = digits(from) ? `+1${digits(from)}` : TWILIO_DID;
+function sameLineAsLevi(from) {
+  return digits(from) === digits(LEVI_DID);
+}
+
+function saySameLine() {
   return twiml(
-    `<Dial callerId="${xmlEsc(caller)}" timeout="25" answerOnBridge="true"><Number>${LEVI_DID}</Number></Dial>`,
+    "<Say voice=\"Polly.Joanna\">This call is already on Levi's phone, so I cannot ring that same line. Hang up, call this 9 2 0 number from a different phone, and keep 2 1 9 free to pick up.</Say>",
+  );
+}
+
+function sayLeviBusy() {
+  return twiml(
+    "<Say voice=\"Polly.Joanna\">Levi's phone is busy or did not answer. Please call back, or leave a message with the office.</Say>",
+  );
+}
+
+function dialLevi(from, origin) {
+  if (sameLineAsLevi(from)) return saySameLine();
+  const caller = digits(from) ? `+1${digits(from)}` : TWILIO_DID;
+  const action = origin ? `${origin}/twilio/levi-after?k=${encodeURIComponent(KEY)}` : "";
+  const actionAttr = action ? ` action="${xmlEsc(action)}" method="POST"` : "";
+  return twiml(
+    `<Dial callerId="${xmlEsc(caller)}" timeout="25" answerOnBridge="true"${actionAttr}><Number>${LEVI_DID}</Number></Dial>`,
   );
 }
 
@@ -415,7 +720,15 @@ async function twilioAfter(req, env) {
   const status = String(params.DialCallStatus || params.DialBridged || "").toLowerCase();
   const wantHuman = await takeConnect(env, from);
   const helenMissed = ["busy", "no-answer", "failed", "canceled"].includes(status);
-  if (wantHuman || helenMissed) return dialLevi(from);
+  if (wantHuman || helenMissed) return dialLevi(from, new URL(req.url).origin);
+  return twiml("<Hangup/>");
+}
+
+async function twilioLeviAfter(req) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const status = String(params.DialCallStatus || "").toLowerCase();
+  if (["busy", "no-answer", "failed", "canceled"].includes(status)) return sayLeviBusy();
   return twiml("<Hangup/>");
 }
 
@@ -486,6 +799,7 @@ export default {
     if (req.method === "OPTIONS") return json({ ok: true, service: "helen-hook" });
     if (path === "/twilio/voice") return twilioVoice(req, origin);
     if (path === "/twilio/after") return twilioAfter(req, env);
+    if (path === "/twilio/levi-after") return twilioLeviAfter(req);
     if (path === "/twilio/connect") return twilioConnect(req, env);
     if (req.method === "GET") {
       const op = (url.searchParams.get("op") || "").toLowerCase();

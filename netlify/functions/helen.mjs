@@ -3,6 +3,8 @@ import { resolveTenant, DEFAULT_TENANT } from "./lib/tenant.mjs";
 import { searchCustomerIndex } from "./lib/customerSearch.mjs";
 import {
   appointmentPayload,
+  canCreateCustomer,
+  customerRecord,
   eventsOnDay,
   extractCallLead,
   isAfterHours,
@@ -10,21 +12,27 @@ import {
   last10,
   leadJob,
   matchCustomers,
+  matchDocs,
   matchJobs,
+  moneySpeak,
   nyParts,
   openSlots,
   openWindows,
   parseClock,
   parseColor,
   parseDateWord,
+  parseMoney,
   publicAppointment,
   publicCustomer,
+  publicDoc,
   publicJob,
   serviceFee,
   slotBusy,
+  spokenDocs,
   spokenHour,
   spokenWindowsLine,
 } from "./lib/helenIntake.mjs";
+import { buildEmailPayLandingPayload, mintShortPayLink } from "./lib/payLandingLink.mjs";
 
 const SECRET = process.env.HELEN_KEY || "le-helen-7391";
 const ADMIN_PIN = process.env.HELEN_ADMIN_PIN || "77070";
@@ -33,6 +41,23 @@ const CUST_KEY = "customers-v1";
 const CAL_KEY = "calendar-v1";
 const CMD_KEY = "commands-v1";
 const LOG_KEY = "helen-v1";
+const STATE_KEY = "ov-v1";
+const BILLING_OPS = new Set([
+  "create",
+  "create_customer",
+  "customer",
+  "invoices",
+  "docs",
+  "listdocs",
+  "list_invoices",
+  "edit_invoice",
+  "update_invoice",
+  "send",
+  "send_invoice",
+  "send_estimate",
+  "send_pay",
+  "payment_link",
+]);
 
 function json(o, status = 200) {
   return new Response(JSON.stringify(o), {
@@ -160,6 +185,7 @@ export default async (req) => {
   const calStore = getStore("calendar", tenant);
   const cmdStore = getStore("commands", tenant);
   const logStore = getStore("helen", tenant);
+  const stateStore = getStore("jobstate", tenant);
 
   if (req.method === "GET") {
     const url = new URL(req.url);
@@ -205,11 +231,11 @@ export default async (req) => {
 
   const url = new URL(req.url);
   const op = String(body.op || body.action || url.searchParams.get("op") || "").toLowerCase();
-  const stores = { jobsStore, custStore, calStore, cmdStore, logStore };
+  const stores = { jobsStore, custStore, calStore, cmdStore, logStore, stateStore };
   if (op === "finished" || op === "webhook" || op === "note" || isBlandCallPayload(body)) {
     return handleFinished(body, stores);
   }
-  if (op === "lookup" || op === "") return handleLookup(body, { jobsStore, custStore });
+  if (op === "lookup" || op === "") return handleLookup(body, stores);
   if (op === "slots" || op === "checkslots") {
     return handleSlots(body, calStore);
   }
@@ -225,8 +251,13 @@ export default async (req) => {
   if (op === "edit" || op === "update" || op === "color" || op === "delete" || op === "manage") {
     return handleManage(body, stores);
   }
+  if (BILLING_OPS.has(op)) return handleBilling(op, body, stores);
   return json({ ok: false, error: "unknown op" }, 400);
 };
+
+function docsForJobs(jobs, query) {
+  return matchDocs(jobs, query).map(publicDoc).filter(Boolean).slice(0, 8);
+}
 
 async function handleLookup(body, { jobsStore, custStore }) {
   const phone = body.phone || body.phone_number || "";
@@ -238,11 +269,22 @@ async function handleLookup(body, { jobsStore, custStore }) {
   ]);
   const customers = (custDoc && custDoc.customers) || [];
   const jobs = (jobsDoc && jobsDoc.jobs) || [];
-  let hits = matchCustomers(customers, { phone, name, email });
+  const q = { phone, name, email };
+  const invoices = docsForJobs(jobs, q);
+  const spoken_invoices = spokenDocs(invoices);
+  let hits = matchCustomers(customers, q);
   if (!hits.length && (phone || name)) {
     hits = searchCustomerIndex(customers, phone || name, 5);
   }
-  if (hits.length) return json({ ok: true, ...slimCust(hits[0]), matches: hits.length });
+  if (hits.length) {
+    return json({
+      ok: true,
+      ...slimCust(hits[0]),
+      matches: hits.length,
+      invoices,
+      spoken_invoices,
+    });
+  }
   const jobsHit = matchJobs(jobs, { phone, name });
   if (jobsHit.length) {
     const p = publicJob(jobsHit[0]);
@@ -261,6 +303,8 @@ async function handleLookup(body, { jobsStore, custStore }) {
       lockbox: p.lockbox || "",
       accessNotes: p.accessNotes || "",
       matches: jobsHit.length,
+      invoices,
+      spoken_invoices,
     });
   }
   return json({
@@ -271,6 +315,8 @@ async function handleLookup(body, { jobsStore, custStore }) {
     email: "",
     address: "",
     phone: last10(phone) ? phone : "",
+    invoices: [],
+    spoken_invoices: spokenDocs([]),
   });
 }
 
@@ -402,15 +448,56 @@ function weekdayOfSafe(ymd) {
   }
 }
 
-async function handleSave(body, { jobsStore, logStore }) {
+async function upsertCustomer(custStore, rec) {
+  const doc =
+    (await custStore.get(CUST_KEY, { type: "json", consistency: "strong" })) || {
+      customers: [],
+      ts: 0,
+    };
+  const customers = Array.isArray(doc.customers) ? doc.customers.slice() : [];
+  const hits = matchCustomers(customers, {
+    phone: rec.phone,
+    name: rec.personName || rec.name,
+    email: rec.email,
+  });
+  if (hits.length) {
+    const cur = hits[0];
+    const idx = customers.findIndex((c) => c && c.id === cur.id);
+    const merged = Object.assign({}, cur, rec, { id: cur.id });
+    if (idx >= 0) customers[idx] = merged;
+    doc.customers = customers;
+    doc.ts = Date.now();
+    await custStore.setJSON(CUST_KEY, doc);
+    return { customer: merged, created: false };
+  }
+  customers.push(rec);
+  doc.customers = customers;
+  doc.ts = Date.now();
+  doc.updated = new Date().toISOString();
+  await custStore.setJSON(CUST_KEY, doc);
+  return { customer: rec, created: true };
+}
+
+async function handleSave(body, { jobsStore, custStore, logStore }) {
   const job = leadJob({ ...body, jobId: `local-${Date.now()}` });
   await mergeJob(jobsStore, job);
+  let created = false;
+  try {
+    const rec = customerRecord(body);
+    const up = await upsertCustomer(custStore, rec);
+    created = up.created;
+  } catch {
+    /* job still saved */
+  }
   await logCall(logStore, { op: "save", jobId: job.id, name: body.name, phone: body.phone });
   return json({
     ok: true,
     saved: true,
+    created,
     jobId: job.id,
-    message: "Saved as a new customer job in LE Pro.",
+    message: created
+      ? "Saved as a new customer in LE Pro."
+      : "Saved on the existing customer in LE Pro.",
   });
 }
 
@@ -534,6 +621,271 @@ async function handleManage(body, stores) {
     });
   }
   return json({ ok: false, error: "unknown_action", message: "Use list, edit, delete, or color." });
+}
+
+async function patchOv(stateStore, id, patch) {
+  const cur =
+    (await stateStore.get(STATE_KEY, { type: "json", consistency: "strong" })) || {
+      ov: {},
+      ts: 0,
+    };
+  const ov = cur.ov || {};
+  const now = Date.now();
+  ov[id] = Object.assign({}, ov[id] || {}, patch, { _savedAt: now });
+  await stateStore.setJSON(STATE_KEY, { ov, ts: now });
+}
+
+async function handleBilling(op, body, stores) {
+  const { jobsStore, custStore, cmdStore, logStore, stateStore } = stores;
+  if (
+    op === "create" ||
+    op === "create_customer" ||
+    op === "customer"
+  ) {
+    const rec = customerRecord(body);
+    if (!canCreateCustomer(body)) {
+      return json({
+        ok: false,
+        created: false,
+        error: "need_name_phone",
+        message: "Need a name and a phone to create the customer.",
+      });
+    }
+    const up = await upsertCustomer(custStore, rec);
+    const job = leadJob({ ...body, jobId: `local-${Date.now()}` });
+    await mergeJob(jobsStore, job);
+    await logCall(logStore, {
+      op: "create_customer",
+      jobId: job.id,
+      customerId: up.customer.id,
+      created: up.created,
+    });
+    return json({
+      ok: true,
+      created: up.created,
+      existing: !up.created,
+      found: true,
+      jobId: job.id,
+      name: up.customer.personName || up.customer.name,
+      email: up.customer.email || "",
+      phone: up.customer.phone || "",
+      address: up.customer.address || up.customer.billingAddress || "",
+      message: up.created
+        ? "New customer is in LE Pro."
+        : "That customer was already in LE Pro.",
+    });
+  }
+
+  const jobsDoc =
+    (await jobsStore.get(JOBS_KEY, { type: "json", consistency: "strong" })) || {
+      jobs: [],
+    };
+  const jobs = jobsDoc.jobs || [];
+  const query = {
+    phone: body.phone || body.phone_number || "",
+    name: body.name || "",
+    email: body.email || "",
+    invoiceNo: body.invoiceNo || body.invoice || body.no || "",
+    estimateNo: body.estimateNo || body.estimate || "",
+    jobId: body.jobId || "",
+  };
+
+  if (op === "invoices" || op === "docs" || op === "listdocs" || op === "list_invoices") {
+    const invoices = docsForJobs(jobs, query);
+    const spoken = spokenDocs(invoices);
+    return json({
+      ok: true,
+      count: invoices.length,
+      invoices,
+      spoken,
+      spoken_invoices: spoken,
+      message: spoken,
+    });
+  }
+
+  const hits = matchDocs(jobs, query);
+  const job = hits[0];
+  if (!job) {
+    return json({
+      ok: false,
+      error: "not_found",
+      message: "I could not find that invoice or estimate in LE Pro.",
+    });
+  }
+  const doc = publicDoc(job);
+  const kindWanted =
+    op === "send_estimate" || String(body.kind || "").toLowerCase() === "estimate"
+      ? "estimate"
+      : op === "send_pay" || op === "payment_link"
+        ? "invoice"
+        : doc && doc.kind
+          ? doc.kind
+          : "invoice";
+
+  if (op === "edit_invoice" || op === "update_invoice") {
+    if (!adminOk(body)) {
+      return json({
+        ok: false,
+        error: "admin_pin",
+        message: "Office PIN required to edit an invoice.",
+      });
+    }
+    const patch = {};
+    if (body.amount != null && body.amount !== "") patch.amount = parseMoney(body.amount);
+    if (body.email) patch.email = String(body.email).trim();
+    if (body.title) patch.title = String(body.title).trim();
+    if (body.notes) patch.notes = String(body.notes);
+    if (body.openBalance != null && body.openBalance !== "") {
+      patch.openBalance = parseMoney(body.openBalance);
+    }
+    if (!Object.keys(patch).length) {
+      return json({ ok: false, error: "need_fields", message: "Need an amount, email, title, or notes to change." });
+    }
+    await mergeJob(jobsStore, { id: job.id, ...patch });
+    try {
+      await patchOv(stateStore, job.id, patch);
+    } catch {
+      /* overlay best-effort */
+    }
+    await logCall(logStore, { op: "edit_invoice", jobId: job.id, invoiceNo: job.invoiceNo });
+    const next = publicDoc({ ...job, ...patch });
+    return json({
+      ok: true,
+      updated: true,
+      jobId: job.id,
+      invoice: next,
+      spoken: next && next.spoken,
+      message: next ? `Updated. ${next.spoken}.` : "Invoice updated in LE Pro.",
+    });
+  }
+
+  const email = String(body.email || job.email || "").trim();
+  const emailChanged =
+    email && job.email && email.toLowerCase() !== String(job.email).toLowerCase();
+  if (emailChanged && !adminOk(body)) {
+    return json({
+      ok: false,
+      error: "admin_pin",
+      message: "Office PIN required to send to a different email than the one on file.",
+    });
+  }
+  if (!email) {
+    return json({
+      ok: false,
+      error: "need_email",
+      message: "Need an email on file to send this.",
+    });
+  }
+  if (kindWanted === "invoice" && !job.invoiceNo) {
+    return json({
+      ok: false,
+      error: "no_invoice",
+      message: "There is no invoice number on this job yet.",
+    });
+  }
+  if (kindWanted === "estimate" && !job.estimateNo) {
+    return json({
+      ok: false,
+      error: "no_estimate",
+      message: "There is no estimate number on this job yet.",
+    });
+  }
+
+  const payload = buildEmailPayLandingPayload({
+    job,
+    docData: {
+      docNumber: kindWanted === "estimate" ? job.estimateNo : job.invoiceNo,
+      amountDue: kindWanted === "estimate" ? parseMoney(job.amount) : parseMoney(job.openBalance != null ? job.openBalance : job.amount),
+      billTo: { name: job.customer || job.personName || "" },
+    },
+    email,
+    kind: kindWanted,
+  });
+  let payUrl = "";
+  try {
+    payUrl = await mintShortPayLink(payload);
+  } catch {
+    payUrl = "";
+  }
+  const no = kindWanted === "estimate" ? job.estimateNo : job.invoiceNo;
+  const subject =
+    kindWanted === "estimate"
+      ? `Estimate #${no} from BLZ Electric`
+      : `Invoice #${no} from BLZ Electric`;
+  const linkLine = payUrl
+    ? kindWanted === "estimate"
+      ? `View the estimate: ${payUrl}`
+      : `View and pay invoice #${no}: ${payUrl}`
+    : "";
+  const message = [
+    `Hello,`,
+    "",
+    kindWanted === "estimate"
+      ? `Here is a copy of estimate #${no} for ${moneySpeak(job.amount)}.`
+      : `Here is invoice #${no} for ${moneySpeak(job.amount)}${parseMoney(job.openBalance) > 0.01 ? `, balance ${moneySpeak(job.openBalance)}` : ""}.`,
+    linkLine,
+    "",
+    "Thank you,",
+    "BLZ Electric",
+  ]
+    .filter((line, i, arr) => line !== "" || (arr[i - 1] !== "" && i !== arr.length - 1))
+    .join("\n");
+
+  if (body.dry || body.dryRun) {
+    return json({
+      ok: true,
+      sent: false,
+      queued: false,
+      dry: true,
+      kind: kindWanted,
+      no,
+      email,
+      payUrl,
+      spoken: doc ? doc.spoken : "",
+      message: `Would send ${kindWanted} ${no} to ${email}${payUrl ? " with the link" : ""}.`,
+    });
+  }
+
+  const enq = await enqueue(cmdStore, {
+    type: "send_customer_email",
+    lane: "deterministic",
+    jobId: job.id,
+    idempotencyKey: `helen-send-${kindWanted}-${no}-${email}-${Date.now()}`,
+    payload: {
+      email,
+      subject,
+      message,
+      ctaUrl: payUrl,
+      ctaLabel:
+        kindWanted === "estimate" ? `View estimate #${no}` : `View / pay invoice #${no}`,
+      invoiceNo: job.invoiceNo || "",
+      estimateNo: job.estimateNo || "",
+      includePaymentLink: kindWanted === "invoice",
+      docSource: "local",
+    },
+  });
+  await logCall(logStore, {
+    op: "send",
+    kind: kindWanted,
+    jobId: job.id,
+    no,
+    email,
+    payUrl,
+    commandId: enq.command && enq.command.id,
+  });
+  return json({
+    ok: true,
+    sent: true,
+    queued: true,
+    kind: kindWanted,
+    no,
+    email,
+    payUrl,
+    spoken: doc ? doc.spoken : "",
+    message: payUrl
+      ? `Sending ${kindWanted} ${no} to ${email} with the link.`
+      : `Sending ${kindWanted} ${no} to ${email}.`,
+  });
 }
 
 async function handleFinished(body, stores) {

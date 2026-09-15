@@ -19,8 +19,14 @@ import {
   serviceFee,
   slotBusy,
   spokenDay,
+  spokenDocs,
   spokenHour,
   spokenWindowsLine,
+  canCreateCustomer,
+  customerRecord,
+  moneySpeak,
+  matchDocs,
+  publicDoc,
   ymdAddDays,
 } from "../../netlify/functions/lib/helenIntake.mjs";
 
@@ -207,5 +213,53 @@ describe("helenIntake", () => {
     expect(lead.time).toBe("11:00");
     expect(isBlandCallPayload({ call_id: "abc", from: "+17185941850" })).toBe(true);
     expect(isBlandCallPayload({ op: "lookup", call_id: "abc" })).toBe(false);
+  });
+
+  it("speaks invoices and estimates for Helen", () => {
+    expect(moneySpeak(225)).toBe("$225");
+    expect(moneySpeak(11000.5)).toBe("$11,000.50");
+    const inv = publicDoc({
+      id: "j1",
+      invoiceNo: "251856",
+      amount: 225,
+      openBalance: 225,
+      email: "levy@example.com",
+      customer: "Levy Kumer",
+    });
+    expect(inv.kind).toBe("invoice");
+    expect(inv.spoken).toContain("Invoice 251856");
+    expect(inv.spoken).toContain("$225");
+    const est = publicDoc({
+      id: "j2",
+      estimateNo: "25478",
+      amount: 11000,
+      customer: "Levy Kumer",
+    });
+    expect(est.kind).toBe("estimate");
+    expect(est.spoken).toContain("Estimate 25478");
+    const hits = matchDocs(
+      [
+        { id: "j1", invoiceNo: "251856", amount: 225, openBalance: 225, phone: "2196140913" },
+        { id: "j2", estimateNo: "25478", amount: 11000, phone: "2196140913" },
+        { id: "j3", title: "no docs", phone: "2196140913" },
+        { id: "j4", invoiceNo: "999", amount: 1, phone: "7185550100", customer: "Daniel Levy" },
+      ],
+      { phone: "+12196140913", name: "Levy Kumer" }
+    );
+    expect(hits.map((j) => j.id)).toEqual(["j1", "j2"]);
+    expect(spokenDocs(hits.map(publicDoc))).toContain("Invoice 251856");
+    const rec = customerRecord({
+      name: "Levy Kumer",
+      phone: "219-614-0913",
+      email: "levy@example.com",
+      address: "275 Rockaway Parkway",
+    });
+    expect(rec.id).toBe("helen-2196140913");
+    expect(rec.personName).toBe("Levy Kumer");
+    expect(rec.source).toBe("helen");
+    expect(canCreateCustomer({ name: "Levy Kumer", phone: "2196140913" })).toBe(true);
+    expect(canCreateCustomer({ name: "Caller", phone: "2196140913" })).toBe(false);
+    expect(canCreateCustomer({ name: "Levy Kumer" })).toBe(false);
+    expect(canCreateCustomer({})).toBe(false);
   });
 });

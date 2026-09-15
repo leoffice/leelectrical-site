@@ -646,3 +646,142 @@ export function leadJob({
     calEventId: `pending-helen-${id}`,
   };
 }
+
+export function parseMoney(v) {
+  if (v == null || v === "") return 0;
+  const n = typeof v === "number" ? v : parseFloat(String(v).replace(/[$,]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function moneySpeak(n) {
+  const v = parseMoney(n);
+  if (!v) return "$0";
+  return (
+    "$" +
+    v.toLocaleString("en-US", {
+      minimumFractionDigits: Math.abs(v % 1) > 0.001 ? 2 : 0,
+      maximumFractionDigits: 2,
+    })
+  );
+}
+
+export function canCreateCustomer({ name, phone, billingName, phone_number } = {}) {
+  const n = String(name || billingName || "").trim();
+  const dummy = !n || /^caller$/i.test(n);
+  const p = last10(phone || phone_number);
+  return !dummy && p.length >= 10;
+}
+
+export function customerRecord({
+  name,
+  phone,
+  email,
+  address,
+  companyName,
+  billingName,
+  billingAddress,
+  billingEmail,
+}) {
+  const cust = String(name || billingName || "").trim() || "Caller";
+  const business = String(companyName || "").trim() || cust;
+  const id = last10(phone) ? `helen-${last10(phone)}` : `helen-${Date.now()}`;
+  return {
+    id,
+    name: business,
+    personName: cust,
+    businessName: business,
+    phone: phone || "",
+    email: email || billingEmail || "",
+    billingAddress: billingAddress || address || "",
+    address: address || "",
+    isManagementCompany: isManagementName(business) || isManagementName(cust),
+    source: "helen",
+    createdAt: Date.now(),
+  };
+}
+
+export function publicDoc(job) {
+  if (!job) return null;
+  const invoiceNo = String(job.invoiceNo || "").trim();
+  const estimateNo = String(job.estimateNo || "").trim();
+  if (!invoiceNo && !estimateNo) return null;
+  const amount = parseMoney(job.amount);
+  const due =
+    job.openBalance != null && job.openBalance !== ""
+      ? parseMoney(job.openBalance)
+      : invoiceNo
+        ? amount
+        : 0;
+  const paid = !!(job.paid || (invoiceNo && due <= 0.01 && amount > 0.01));
+  const kind = invoiceNo ? "invoice" : "estimate";
+  const no = invoiceNo || estimateNo;
+  const spoken =
+    kind === "invoice"
+      ? paid
+        ? `Invoice ${no} for ${moneySpeak(amount)}, paid`
+        : `Invoice ${no} for ${moneySpeak(amount)}, balance ${moneySpeak(due)}`
+      : `Estimate ${no} for ${moneySpeak(amount)}`;
+  return {
+    kind,
+    jobId: job.id || "",
+    invoiceNo,
+    estimateNo,
+    no,
+    amount,
+    balance: due,
+    paid,
+    email: job.email || "",
+    customer: job.customer || job.personName || "",
+    address: job.serviceAddress || job.address || "",
+    spoken,
+  };
+}
+
+export function matchDocs(
+  jobs,
+  { phone = "", name = "", email = "", invoiceNo = "", estimateNo = "", jobId = "" } = {}
+) {
+  const inv = String(invoiceNo || "").replace(/\D/g, "");
+  const est = String(estimateNo || "").trim();
+  const id = String(jobId || "").trim();
+  const seen = new Set();
+  const out = [];
+  const push = (j) => {
+    if (!j || !j.id || seen.has(j.id)) return;
+    seen.add(j.id);
+    out.push(j);
+  };
+  for (const j of jobs || []) {
+    if (!j || j._archived || j._deleted) continue;
+    if (id && String(j.id) === id) {
+      push(j);
+      continue;
+    }
+    const jInv = String(j.invoiceNo || "").replace(/\D/g, "");
+    const jEst = String(j.estimateNo || "").trim();
+    if (inv && jInv && (jInv === inv || jInv.endsWith(inv) || inv.endsWith(jInv))) {
+      push(j);
+      continue;
+    }
+    if (est && jEst && (jEst === est || jEst.endsWith(est))) {
+      push(j);
+      continue;
+    }
+    let s = 0;
+    const phoneHit = !!(phone && phonesMatch(j.phone, phone));
+    if (phoneHit) s += 10;
+    if (email && String(j.email || "").toLowerCase() === String(email || "").toLowerCase()) s += 8;
+    const hay = [j.customer, j.personName, j.businessName].filter(Boolean).join(" ");
+    if (name && namesLooseMatch(hay, name)) s += 4;
+    // If we have a phone, don't mix in other people who only share a first/last name.
+    if (phone && !phoneHit && s < 8) continue;
+    if (s && (jInv || jEst)) push(j);
+  }
+  return out.slice(0, 12);
+}
+
+export function spokenDocs(docs) {
+  const list = (docs || []).filter(Boolean);
+  if (!list.length) return "No invoices or estimates on file for this customer.";
+  return list.map((d) => d.spoken).join(". ");
+}
