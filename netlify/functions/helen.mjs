@@ -3,7 +3,9 @@ import { resolveTenant, DEFAULT_TENANT } from "./lib/tenant.mjs";
 import { searchCustomerIndex } from "./lib/customerSearch.mjs";
 import {
   appointmentPayload,
+  eventsOnDay,
   extractCallLead,
+  isAfterHours,
   isBlandCallPayload,
   last10,
   leadJob,
@@ -11,15 +13,21 @@ import {
   matchJobs,
   nyParts,
   openSlots,
+  openWindows,
   parseClock,
+  parseColor,
   parseDateWord,
+  publicAppointment,
   publicCustomer,
   publicJob,
+  serviceFee,
   slotBusy,
   spokenHour,
+  spokenWindowsLine,
 } from "./lib/helenIntake.mjs";
 
 const SECRET = process.env.HELEN_KEY || "le-helen-7391";
+const ADMIN_PIN = process.env.HELEN_ADMIN_PIN || "77070";
 const JOBS_KEY = "jobsdata-v1";
 const CUST_KEY = "customers-v1";
 const CAL_KEY = "calendar-v1";
@@ -60,8 +68,18 @@ function slimCust(c) {
         address: p.address,
         phone: p.phone,
         businessName: p.businessName,
+        isManagementCompany: !!p.isManagementCompany,
+        skipEmailBilling: !!p.isManagementCompany,
+        superPhone: p.superPhone || "",
+        lockbox: p.lockbox || "",
+        accessNotes: p.accessNotes || "",
       }
     : { found: false, existing: false };
+}
+
+function adminOk(body) {
+  const pin = String((body && (body.pin || body.officePin || body.adminPin)) || "").replace(/\D/g, "");
+  return pin === ADMIN_PIN;
 }
 
 async function enqueue(cmdStore, command) {
@@ -162,10 +180,14 @@ export default async (req) => {
         };
       const today = nyParts().ymd;
       const date = parseDateWord(url.searchParams.get("date") || today, today) || today;
+      const days = openWindows({ events: cal.events, fromYmd: date, todayYmd: today, days: 1 });
       return json({
         ok: true,
         date,
         slots: openSlots({ events: cal.events, fromYmd: date, days: 1, limit: 12 }),
+        windows: days,
+        spoken_windows: spokenWindowsLine(days),
+        booked: (days[0] && days[0].booked) || [],
       });
     }
     return json({ ok: true, service: "helen" });
@@ -197,6 +219,12 @@ export default async (req) => {
   if (op === "save" || op === "save_lead" || op === "savelead") {
     return handleSave(body, stores);
   }
+  if (op === "list" || op === "appointments" || op === "listappointments") {
+    return handleList(body, calStore);
+  }
+  if (op === "edit" || op === "update" || op === "color" || op === "delete" || op === "manage") {
+    return handleManage(body, stores);
+  }
   return json({ ok: false, error: "unknown op" }, 400);
 };
 
@@ -227,6 +255,11 @@ async function handleLookup(body, { jobsStore, custStore }) {
       address: p.address,
       phone: p.phone,
       businessName: p.businessName,
+      isManagementCompany: !!p.isManagementCompany,
+      skipEmailBilling: !!p.isManagementCompany,
+      superPhone: p.superPhone || "",
+      lockbox: p.lockbox || "",
+      accessNotes: p.accessNotes || "",
       matches: jobsHit.length,
     });
   }
@@ -255,12 +288,23 @@ async function handleSlots(body, calStore) {
     days,
     limit: 10,
   });
+  const windows = openWindows({
+    events: cal.events,
+    fromYmd: date,
+    todayYmd: today,
+    days,
+  });
+  const spoken = spokenWindowsLine(windows);
   return json({
     ok: true,
     date,
     closed: slots.length === 0,
     slots,
-    spoken: slots.map((s) => s.spoken).join(", "),
+    spoken,
+    spokenWindows: spoken,
+    windows,
+    spoken_windows: spoken,
+    booked: (windows[0] && windows[0].booked) || [],
   });
 }
 
@@ -290,21 +334,33 @@ async function handleBook(body, stores) {
       events: [],
     };
   if (slotBusy({ events: cal.events, ymd: date, hour: clock.hour, minute: clock.minute })) {
-    const alt = openSlots({ events: cal.events, fromYmd: date, days: 5, limit: 6 });
+    const altWin = openWindows({ events: cal.events, fromYmd: date, todayYmd: today, days: 5 });
     return json({
       ok: true,
       booked: false,
       busy: true,
-      message: "That hour is already booked. Offer another 1-hour slot.",
-      slots: alt,
-      spoken: alt.map((s) => s.spoken).join(", "),
+      message: "That hour is already booked. Offer another window.",
+      windows: altWin,
+      spoken_windows: spokenWindowsLine(altWin),
+      spoken: spokenWindowsLine(altWin),
     });
   }
   const start = `${date}T${String(clock.hour).padStart(2, "0")}:${String(clock.minute).padStart(2, "0")}`;
   const jobId = `local-${Date.now()}`;
   const job = leadJob({ ...body, start, jobId, transcript: body.transcript });
   const calPl = appointmentPayload({ ...body, start });
+  const afterHours = isAfterHours({ ymd: date, hour: clock.hour, minute: clock.minute });
+  const fee = serviceFee({ afterHours });
   await mergeJob(jobsStore, job);
+  await mergeCalEvent(calStore, {
+    id: `pending-helen-${jobId}`,
+    summary: calPl.summary,
+    start: calPl.start,
+    end: calPl.end,
+    location: calPl.location,
+    description: calPl.description,
+    colorId: calPl.colorId || "",
+  });
   const enq = await enqueue(cmdStore, {
     type: "calendar_upsert",
     lane: "judgment",
@@ -329,8 +385,11 @@ async function handleBook(body, stores) {
     end: calPl.end,
     spoken: spokenHour(clock.hour, clock.minute),
     summary: calPl.summary,
+    fee: fee.amount,
+    afterHours: fee.afterHours,
+    travelIncluded: true,
     message:
-      "On the office calendar as a 1-hour slot. Tell them someone will be in touch before we get there.",
+      "Okay, appointment is put in. Say that once, calmly. Then ask if they want any notes in the description for the technician or the office. Someone will be in touch before we get there.",
   });
 }
 
@@ -353,6 +412,128 @@ async function handleSave(body, { jobsStore, logStore }) {
     jobId: job.id,
     message: "Saved as a new customer job in LE Pro.",
   });
+}
+
+async function mergeCalEvent(calStore, ev) {
+  const doc =
+    (await calStore.get(CAL_KEY, { type: "json", consistency: "strong" })) || {
+      events: [],
+    };
+  const events = Array.isArray(doc.events) ? doc.events.slice() : [];
+  const id = ev && ev.id;
+  const idx = id ? events.findIndex((e) => e && e.id === id) : -1;
+  if (idx >= 0) events[idx] = { ...events[idx], ...ev };
+  else events.push(ev);
+  doc.events = events;
+  doc.ts = Date.now();
+  await calStore.setJSON(CAL_KEY, doc);
+  return ev;
+}
+
+async function removeCalEvent(calStore, id) {
+  const doc =
+    (await calStore.get(CAL_KEY, { type: "json", consistency: "strong" })) || {
+      events: [],
+    };
+  doc.events = (doc.events || []).filter((e) => e && e.id !== id);
+  doc.ts = Date.now();
+  await calStore.setJSON(CAL_KEY, doc);
+}
+
+async function handleList(body, calStore) {
+  const cal =
+    (await calStore.get(CAL_KEY, { type: "json", consistency: "strong" })) || {
+      events: [],
+    };
+  const today = nyParts().ymd;
+  const date = parseDateWord(body.date || today, today) || today;
+  const list = eventsOnDay(cal.events, date)
+    .map(publicAppointment)
+    .filter(Boolean);
+  const spoken = list.length
+    ? list.map((a) => `${a.spoken} — ${a.summary}`).join("; ")
+    : "No appointments on that day.";
+  return json({
+    ok: true,
+    date,
+    count: list.length,
+    appointments: list,
+    spoken,
+  });
+}
+
+async function handleManage(body, stores) {
+  const { calStore, cmdStore, logStore } = stores;
+  if (!adminOk(body)) {
+    return json({
+      ok: false,
+      error: "admin_pin",
+      message: "Office PIN required to view titles, edit, delete, or change colors.",
+    });
+  }
+  const action = String(body.action || body.op || "").toLowerCase();
+  if (action === "list" || action === "appointments" || action === "listappointments") {
+    return handleList(body, calStore);
+  }
+  const calEventId = String(body.calEventId || body.eventId || body.id || "").trim();
+  if (action === "delete") {
+    if (!calEventId) return json({ ok: false, error: "need_id", message: "Need the appointment id from ListAppointments." });
+    await removeCalEvent(calStore, calEventId);
+    const enq = await enqueue(cmdStore, {
+      type: "calendar_delete",
+      lane: "judgment",
+      jobId: body.jobId || "helen-cal",
+      idempotencyKey: `helen-del-${calEventId}`,
+      payload: { calEventId },
+    });
+    await logCall(logStore, { op: "delete", calEventId, commandId: enq.command && enq.command.id });
+    return json({ ok: true, deleted: true, calEventId, message: "Appointment deleted." });
+  }
+  if (action === "edit" || action === "update" || action === "color") {
+    if (!calEventId) return json({ ok: false, error: "need_id", message: "Need the appointment id from ListAppointments." });
+    const colorId = parseColor(body.color || body.colorId);
+    const payload = {
+      calEventId,
+      summary: body.summary || body.title || undefined,
+      start: body.start || (body.date && body.time ? `${parseDateWord(body.date, nyParts().ymd)}T${(parseClock(body.time) && `${String(parseClock(body.time).hour).padStart(2,"0")}:${String(parseClock(body.time).minute).padStart(2,"0")}`) || ""}` : undefined),
+      end: body.end || undefined,
+      location: body.location || undefined,
+      description: body.description || body.techNotes || undefined,
+      ...(colorId ? { colorId } : {}),
+    };
+    if (action === "color" && !colorId) {
+      return json({ ok: false, error: "need_color", message: "Need a color like blue, red, green, yellow, or 1-11." });
+    }
+    const cal =
+      (await calStore.get(CAL_KEY, { type: "json", consistency: "strong" })) || { events: [] };
+    const cur = (cal.events || []).find((e) => e && e.id === calEventId) || {};
+    await mergeCalEvent(calStore, {
+      ...cur,
+      id: calEventId,
+      summary: payload.summary || cur.summary,
+      start: payload.start || cur.start,
+      end: payload.end || cur.end,
+      location: payload.location || cur.location,
+      description: payload.description || cur.description,
+      colorId: colorId || cur.colorId || "",
+    });
+    const enq = await enqueue(cmdStore, {
+      type: "calendar_upsert",
+      lane: "judgment",
+      jobId: body.jobId || "helen-cal",
+      idempotencyKey: `helen-edit-${calEventId}-${Date.now()}`,
+      payload,
+    });
+    await logCall(logStore, { op: action, calEventId, commandId: enq.command && enq.command.id });
+    return json({
+      ok: true,
+      updated: true,
+      calEventId,
+      colorId: colorId || "",
+      message: action === "color" ? "Color updated." : "Appointment updated.",
+    });
+  }
+  return json({ ok: false, error: "unknown_action", message: "Use list, edit, delete, or color." });
 }
 
 async function handleFinished(body, stores) {

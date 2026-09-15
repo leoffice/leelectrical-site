@@ -172,6 +172,211 @@ export function spokenHour(hour, minute) {
   return `${h12}${min} ${ap}`;
 }
 
+/** Clock without AM/PM — "9:30", "12", "2". */
+export function spokenHourShort(hour, minute) {
+  const h12 = hour % 12 || 12;
+  return minute ? `${h12}:${pad2(minute)}` : `${h12}`;
+}
+
+export function spokenOrdinal(n) {
+  const v = Number(n);
+  const d = v % 10;
+  const t = v % 100;
+  const suf = t >= 11 && t <= 13 ? "th" : d === 1 ? "st" : d === 2 ? "nd" : d === 3 ? "rd" : "th";
+  return `${v}${suf}`;
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+export function spokenDay(ymd, todayYmd) {
+  const day = Number(String(ymd).split("-")[2]);
+  const ord = spokenOrdinal(day);
+  if (ymd === todayYmd) return `today, the ${ord}`;
+  if (ymd === ymdAddDays(todayYmd, 1)) return `tomorrow, the ${ord}`;
+  return `${WEEKDAYS[weekdayOfYmd(ymd)]}, the ${ord}`;
+}
+
+const MGMT_RE =
+  /\b(manag(?:e|ement|er)|mgmt|realty|propert(?:y|ies)|llc|associates|holdings|apartments|apts\.?|housing|condo|co-?op)\b/i;
+
+export function isManagementName(s) {
+  return MGMT_RE.test(String(s || ""));
+}
+
+export const CAL_COLORS = {
+  lavender: "1",
+  sage: "2",
+  grape: "3",
+  flamingo: "4",
+  banana: "5",
+  tangerine: "6",
+  peacock: "7",
+  graphite: "8",
+  blueberry: "9",
+  basil: "10",
+  tomato: "11",
+  purple: "3",
+  pink: "4",
+  yellow: "5",
+  orange: "6",
+  gray: "8",
+  grey: "8",
+  blue: "9",
+  green: "10",
+  red: "11",
+};
+
+export function parseColor(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (/^\d{1,2}$/.test(s) && Number(s) >= 1 && Number(s) <= 11) return s;
+  return CAL_COLORS[s] || "";
+}
+
+export function isAfterHours({ ymd, hour, minute = 0 } = {}) {
+  if (!ymd) return false;
+  const w = weekdayOfYmd(ymd);
+  if (w === 0) return true; // Sunday emergency
+  if (w === 6) return true;
+  const h = Number(hour);
+  const m = Number(minute) || 0;
+  return h > 17 || (h === 17 && m > 0);
+}
+
+export function serviceFee({ afterHours = false } = {}) {
+  const amount = afterHours ? 265 : 225;
+  return {
+    afterHours: !!afterHours,
+    amount,
+    materials: true,
+    travelIncluded: true,
+    spoken: afterHours
+      ? "The after-hours service call fee is $265 plus materials. That includes travel time."
+      : "The service call appointment fee is $225 for the first hour plus materials. That includes travel time.",
+  };
+}
+
+function slotIndex(hour, minute) {
+  return SLOT_STARTS.findIndex(([h, m]) => h === hour && m === minute);
+}
+
+export function eventsOnDay(events, ymd) {
+  return (events || []).filter((ev) => {
+    const raw = String(ev?.start || ev?.dateTime || "");
+    return raw.startsWith(ymd) || raw.slice(0, 10) === ymd;
+  });
+}
+
+export function publicAppointment(ev) {
+  if (!ev) return null;
+  const startRaw = String(ev.start || ev.dateTime || "");
+  const ymd = startRaw.slice(0, 10);
+  const clock = parseClock(startRaw.slice(11, 16));
+  return {
+    id: ev.id || ev.calEventId || "",
+    summary: ev.summary || "(no title)",
+    date: ymd,
+    time: clock ? `${pad2(clock.hour)}:${pad2(clock.minute)}` : "",
+    spoken: clock ? spokenHour(clock.hour, clock.minute) : startRaw,
+    start: startRaw,
+    end: ev.end || "",
+    location: ev.location || "",
+    colorId: ev.colorId ? String(ev.colorId) : "",
+  };
+}
+
+/**
+ * Group free 1-hour starts into windows, and name booked gaps.
+ * Example: 1pm booked → "I have hours for tomorrow, the 16th. I have an appointment. I can set an appointment between 9:30 and 12, or between 2 and 5."
+ */
+export function openWindows({
+  events = [],
+  fromYmd,
+  todayYmd,
+  days = 1,
+  nowMs = Date.now(),
+} = {}) {
+  const today = todayYmd || fromYmd;
+  const daysOut = [];
+  for (let d = 0; d < days; d++) {
+    const ymd = ymdAddDays(fromYmd, d);
+    if (isClosedDay(ymd)) {
+      daysOut.push({
+        date: ymd,
+        closed: true,
+        windows: [],
+        booked: [],
+        spoken: `${spokenDay(ymd, today)} is closed.`,
+      });
+      continue;
+    }
+    const free = [];
+    const booked = [];
+    for (const [hour, minute] of SLOT_STARTS) {
+      const slot = slotMs(ymd, hour, minute);
+      if (!slot || slot.start <= nowMs) continue;
+      const item = {
+        hour,
+        minute,
+        time: `${pad2(hour)}:${pad2(minute)}`,
+        spoken: spokenHour(hour, minute),
+        spokenShort: spokenHourShort(hour, minute),
+      };
+      if (slotBusy({ events, ymd, hour, minute })) booked.push(item);
+      else free.push(item);
+    }
+    const windows = [];
+    for (const s of free) {
+      const last = windows[windows.length - 1];
+      if (last && slotIndex(s.hour, s.minute) === slotIndex(last.end.hour, last.end.minute) + 1) {
+        last.end = s;
+      } else {
+        windows.push({ start: s, end: s });
+      }
+    }
+    const winBits = windows.map((w) =>
+      w.start.time === w.end.time
+        ? `at ${w.start.spokenShort}`
+        : `between ${w.start.spokenShort} and ${w.end.spokenShort}`
+    );
+    const day = spokenDay(ymd, today);
+    let spoken = "";
+    if (!windows.length) {
+      spoken = `I do not have open hours for ${day}.`;
+    } else if (booked.length) {
+      const appt = booked.length === 1 ? "I have an appointment." : "I have appointments.";
+      const join =
+        winBits.length === 1
+          ? winBits[0]
+          : winBits.slice(0, -1).join(", ") + ", or " + winBits[winBits.length - 1];
+      spoken = `I have hours for ${day}. ${appt} I can set an appointment ${join}.`;
+    } else {
+      spoken = `I have hours for ${day}, ${winBits.join(", ")}.`;
+    }
+    daysOut.push({
+      date: ymd,
+      closed: false,
+      windows: windows.map((w) => ({
+        start: w.start.time,
+        end: w.end.time,
+        spoken: w.start.time === w.end.time ? `at ${w.start.spokenShort}` : `between ${w.start.spokenShort} and ${w.end.spokenShort}`,
+      })),
+      booked: booked.map((b) => ({ time: b.time, spoken: b.spoken })),
+      spoken,
+    });
+  }
+  return daysOut;
+}
+
+export function spokenWindowsLine(daysOut) {
+  const open = (daysOut || []).filter((d) => !d.closed && (d.windows || []).length);
+  if (!open.length) {
+    const first = (daysOut || [])[0];
+    return (first && first.spoken) || "I do not have open hours right now.";
+  }
+  return open.map((d) => d.spoken).join(" ");
+}
+
 export function openSlots({ events = [], fromYmd, days = 7, limit = 8, nowMs = Date.now() } = {}) {
   const busy = (events || []).map(eventMs).filter(Boolean);
   const out = [];
@@ -210,8 +415,9 @@ export function matchCustomers(customers, { phone = "", name = "", email = "" } 
     let s = 0;
     if (phone && phonesMatch(c.phone, phone)) s += 10;
     if (email && String(c.email || "").toLowerCase() === String(email).toLowerCase()) s += 8;
-    const hay = [c.name, c.personName, c.businessName].filter(Boolean).join(" ");
+    const hay = [c.name, c.personName, c.businessName, c.companyName].filter(Boolean).join(" ");
     if (name && namesLooseMatch(hay, name)) s += 4;
+    if (name && isManagementName(hay) && namesLooseMatch(hay, name)) s += 2;
     if (s) scored.push({ ...c, _s: s });
   }
   scored.sort((a, b) => b._s - a._s);
@@ -235,25 +441,34 @@ export function matchJobs(jobs, { phone = "", name = "" } = {}) {
 
 export function publicCustomer(c) {
   if (!c) return null;
+  const businessName = c.businessName || c.companyName || "";
+  const name = c.personName || c.name || businessName || "";
   return {
-    name: c.personName || c.name || c.businessName || "",
-    businessName: c.businessName || "",
+    name,
+    businessName,
     phone: c.phone || "",
     email: c.email || "",
-    address: c.billingAddress || c.address || "",
+    address: c.billingAddress || c.address || c.serviceAddress || "",
     existing: true,
+    isManagementCompany: !!(c.isManagementCompany || isManagementName(businessName) || isManagementName(name)),
   };
 }
 
 export function publicJob(j) {
   if (!j) return null;
+  const businessName = j.businessName || j.companyName || "";
+  const name = j.personName || j.customer || businessName || "";
   return {
-    name: j.personName || j.customer || j.businessName || "",
-    businessName: j.businessName || "",
+    name,
+    businessName,
     phone: j.phone || "",
     email: j.email || "",
     address: j.serviceAddress || j.address || "",
     existing: true,
+    isManagementCompany: !!(j.isManagementCompany || isManagementName(businessName) || isManagementName(name)),
+    superPhone: j.superPhone || "",
+    lockbox: j.lockbox || "",
+    accessNotes: j.accessNotes || "",
   };
 }
 
@@ -269,6 +484,11 @@ export function appointmentPayload({
   billingName,
   billingAddress,
   billingEmail,
+  techNotes,
+  superPhone,
+  lockbox,
+  accessNotes,
+  colorId,
 }) {
   const cust = String(name || "").trim() || "Caller";
   const loc = [address, apt ? `Apt ${apt}` : ""].filter(Boolean).join(", ");
@@ -285,6 +505,18 @@ export function appointmentPayload({
     if (billingAddress) lines.push(`- ${billingAddress}`);
     if (billingEmail) lines.push(`- ${billingEmail}`);
   }
+  if (superPhone || lockbox || accessNotes) {
+    lines.push("");
+    lines.push("Access:");
+    if (superPhone) lines.push(`- Super: ${superPhone}`);
+    if (lockbox) lines.push(`- Lockbox: ${lockbox}`);
+    if (accessNotes) lines.push(`- ${accessNotes}`);
+  }
+  if (techNotes) {
+    lines.push("");
+    lines.push("Notes for technician / office:");
+    lines.push(String(techNotes));
+  }
   lines.push("");
   lines.push("Notes:");
   lines.push("- Source: Helen phone");
@@ -299,6 +531,7 @@ export function appointmentPayload({
     location: loc,
     description: lines.join("\n"),
     reminders: [{ label: "1h", minutes: 60 }],
+    ...(parseColor(colorId) ? { colorId: parseColor(colorId) } : {}),
   };
 }
 
@@ -332,6 +565,10 @@ export function extractCallLead(body = {}) {
     billingName: String(analysis.billing_name || body.billingName || "").trim(),
     billingAddress: String(analysis.billing_address || body.billingAddress || "").trim(),
     billingEmail: String(analysis.billing_email || body.billingEmail || "").trim(),
+    techNotes: String(analysis.tech_notes || body.techNotes || "").trim(),
+    superPhone: String(analysis.super_phone || body.superPhone || "").trim(),
+    lockbox: String(analysis.lockbox || body.lockbox || "").trim(),
+    accessNotes: String(analysis.access_notes || body.accessNotes || "").trim(),
     transcript: String(transcript).slice(0, 4000),
     callId: String(body.call_id || vars.call_id || "").trim(),
     summary: String(body.summary || "").trim(),
@@ -358,11 +595,16 @@ export function leadJob({
   billingEmail,
   jobId,
   transcript,
+  techNotes,
+  superPhone,
+  lockbox,
+  accessNotes,
 }) {
   const id = jobId || `local-${Date.now()}`;
   const cust = String(name || "").trim() || "Caller";
   const loc = [address, apt ? `Apt ${apt}` : ""].filter(Boolean).join(", ");
   const ymd = String(start || "").slice(0, 10);
+  const mgmt = isManagementName(companyName) || isManagementName(cust);
   return {
     id,
     customer: companyName || cust,
@@ -374,10 +616,18 @@ export function leadJob({
     serviceAddress: loc,
     billingAddress: billingAddress || loc,
     title: issue || "Service call",
+    isManagementCompany: mgmt,
+    superPhone: superPhone || "",
+    lockbox: lockbox || "",
+    accessNotes: accessNotes || "",
     notes: [
       issue ? `Issue: ${issue}` : "",
       billingName ? `Bill to: ${billingName}` : "",
       billingEmail ? `Billing email: ${billingEmail}` : "",
+      superPhone ? `Super: ${superPhone}` : "",
+      lockbox ? `Lockbox: ${lockbox}` : "",
+      accessNotes ? `Access: ${accessNotes}` : "",
+      techNotes ? `Tech notes: ${techNotes}` : "",
       transcript ? `Call notes:\n${String(transcript).slice(0, 1500)}` : "",
       "Source: Helen phone",
     ]

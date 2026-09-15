@@ -2,18 +2,25 @@ import { describe, expect, it } from "vitest";
 import {
   appointmentPayload,
   extractCallLead,
+  isAfterHours,
   isBlandCallPayload,
   isClosedDay,
+  isManagementName,
   last10,
   leadJob,
   matchCustomers,
   namesLooseMatch,
   openSlots,
+  openWindows,
   parseClock,
+  parseColor,
   parseDateWord,
   phonesMatch,
+  serviceFee,
   slotBusy,
+  spokenDay,
   spokenHour,
+  spokenWindowsLine,
   ymdAddDays,
 } from "../../netlify/functions/lib/helenIntake.mjs";
 
@@ -116,6 +123,66 @@ describe("helenIntake", () => {
     expect(j.id).toBe("local-test");
     expect(j.source).toBe("helen");
     expect(j.status.Lead.s).toBe("done");
+  });
+
+  it("groups free hours into windows around a booked appointment", () => {
+    const events = [
+      {
+        start: "2026-09-16T13:00:00-04:00",
+        end: "2026-09-16T14:00:00-04:00",
+      },
+    ];
+    const days = openWindows({
+      events,
+      fromYmd: "2026-09-16",
+      todayYmd: "2026-09-15",
+      days: 1,
+      nowMs: Date.parse("2026-09-15T12:00:00-04:00"),
+    });
+    expect(days[0].spoken).toContain("tomorrow, the 16th");
+    expect(days[0].spoken).toContain("I have an appointment");
+    expect(days[0].spoken).toMatch(/between 9:30 and 12/);
+    expect(days[0].spoken).toMatch(/between 2 and 5/);
+    expect(spokenWindowsLine(days)).toBe(days[0].spoken);
+    expect(spokenDay("2026-09-16", "2026-09-15")).toBe("tomorrow, the 16th");
+  });
+
+  it("recognizes a management company and skips inventing billing", () => {
+    expect(isManagementName("ABC Management")).toBe(true);
+    expect(isManagementName("Maple Street Apartments")).toBe(true);
+    expect(isManagementName("Levy Kumer")).toBe(false);
+    const hits = matchCustomers(
+      [{ name: "ABC Management", businessName: "ABC Management", phone: "7185550100" }],
+      { name: "ABC Management" }
+    );
+    expect(hits[0].businessName).toBe("ABC Management");
+  });
+
+  it("uses after-hours fee of 265 and weekday fee of 225", () => {
+    expect(serviceFee({ afterHours: false }).amount).toBe(225);
+    expect(serviceFee({ afterHours: true }).amount).toBe(265);
+    expect(isAfterHours({ ymd: "2026-09-16", hour: 11 })).toBe(false);
+    expect(isAfterHours({ ymd: "2026-09-20", hour: 11 })).toBe(true); // Sunday
+    expect(parseColor("blue")).toBe("9");
+    expect(parseColor("tomato")).toBe("11");
+  });
+
+  it("puts tech and access notes on the calendar description", () => {
+    const p = appointmentPayload({
+      name: "ABC Management",
+      phone: "7185550100",
+      address: "100 Ocean Parkway",
+      apt: "4C",
+      issue: "no power",
+      start: "2026-09-16T11:00",
+      companyName: "ABC Management",
+      superPhone: "7185550999",
+      lockbox: "4455",
+      techNotes: "Dog in yard",
+    });
+    expect(p.description).toContain("Super: 7185550999");
+    expect(p.description).toContain("Lockbox: 4455");
+    expect(p.description).toContain("Dog in yard");
   });
 
   it("reads a Bland finished-call payload into a lead", () => {
