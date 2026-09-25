@@ -92,14 +92,19 @@ export function rawBalance(job) {
     // Payment ledger says more owed than openBalance:
     // - Progress draw raised after payments → trust payments (invoice − paid)
     // - QBO already applied a payment the local list missed → trust openBalance
+    // isProgressInvoiceJob alone is not a raise: Beth Rivkah #251825 has an
+    // 80% line, so it looked "progress-like" while the baseline sat ABOVE the
+    // invoice. That is missing QBO payments, not a raised draw.
     if (fromPays > storedOpen + 0.009) {
-      const progressLike =
-        isProgressInvoiceJob(job) ||
+      const raisedAfterPay =
         (baseline != null &&
           inv > baseline + 0.009 &&
-          paidSum > 0 &&
-          paidSum / Math.max(baseline, 1) >= 0.3);
-      if (progressLike) return fromPays;
+          (isProgressInvoiceJob(job) ||
+            (paidSum > 0 && paidSum / Math.max(baseline, 1) >= 0.3))) ||
+        (baseline == null &&
+          isProgressInvoiceJob(job) &&
+          inv > storedOpen + paidSum + 0.009);
+      if (raisedAfterPay) return fromPays;
       return Math.max(0, storedOpen);
     }
     return fromPays;
@@ -109,7 +114,15 @@ export function rawBalance(job) {
     if (isProgressInvoiceJob(job)) {
       if (inv > storedOpen + 0.009) return inv;
     }
-    return storedOpen;
+    // Invoice face lowered after a leftover openBalance (LE-2717 $7,750→$6,800
+    // still showed $2,000 due). Follow the amount stamp when we have one.
+    const when = parseAmount(job.amountWhenBaselined);
+    if (when > 0.01 && Math.abs(inv - when) > 0.009) {
+      return Math.max(0, storedOpen + (inv - when));
+    }
+    // Cap leftover openBalance to the invoice face when we have one. No face
+    // (openBalance-only job) must still show the stored remaining.
+    return inv > 0.01 ? Math.min(storedOpen, inv) : storedOpen;
   }
   const hay = [job.notes, job.followUp && job.followUp.text].filter(Boolean).join(" ");
   const m = hay.match(/(?:open\s*balance|balance\s*due|balance|owes?|remaining|still\s*owes?)\D{0,8}\$?\s*([\d,]+(?:\.\d+)?)/i);
@@ -356,7 +369,20 @@ export function amountPaid(job) {
   }
   // Live due (heals raised-after-pay stamps). Prefer ledger when still open.
   const due = openBalance(job);
-  if (due > 0.01 && pays.length) return sum;
+  if (due > 0.01 && pays.length) {
+    const fromPays = remainingBalance(job, pays);
+    // Trusted QBO remaining over a larger local remainder → extra QBO payments
+    // are not on the local list. Paid = invoice − QBO remaining.
+    if (
+      hasExplicitOpen &&
+      due <= storedOpen + 0.009 &&
+      fromPays > storedOpen + 0.009 &&
+      total > due + 0.009
+    ) {
+      return Math.max(sum, total - due);
+    }
+    return sum;
+  }
   // Fully paid in QBO/sync even when the local payment list is incomplete.
   if (
     due <= 0.01 &&

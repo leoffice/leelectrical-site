@@ -356,6 +356,37 @@ describe("payments ledger", () => {
     expect(patch.amountWhenBaselined).toBe(34700);
   });
 
+  it("Beth Rivkah #251825: oversized progress baseline does not inflate QBO remaining", () => {
+    // Live job: QBO remaining $4,055. Local list is $40,000. Stuck baseline
+    // $73,395 − $40,000 printed $33,395 due. Trust QBO remaining; paid fills
+    // to invoice − remaining so the card still adds up.
+    const beth = {
+      id: "qbo-251825",
+      invoiceNo: "251825",
+      amount: "$59,055",
+      openBalance: "$4,055",
+      paid: false,
+      paymentBaseline: 73395,
+      invoiceProgressPct: 100,
+      contractAmount: 43500,
+      estimateNo: "25469",
+      estimateLines: [{ amount: 43500 }],
+      invoiceLines: [
+        { qty: 0.8, unitPrice: 44700, amount: 35760, progressBilling: true },
+      ],
+      notes: "Open balance $4,055 of $59,055 (QBO)",
+      followUp: { type: "Payment / collect", text: "Collect $4,055 (of $59,055)" },
+      payments: [
+        { id: "qbo-19972", amount: "$20000", method: "Check", date: "2026-07-10" },
+        { id: "qbo-19912", amount: "$10000", method: "Other", date: "2026-06-05" },
+        { id: "qbo-19877", amount: "$10000", method: "Other", date: "2026-05-07" },
+      ],
+    };
+    expect(openBalance(beth)).toBe(4055);
+    expect(amountPaid(beth)).toBe(55000);
+    expect(remainingBalance(beth, beth.payments)).toBe(19055);
+  });
+
   it("QBO full-pay with incomplete local ledger still shows paid (no false reopen)", () => {
     const qboPaid = {
       id: "qbo-full",

@@ -84,7 +84,11 @@ function frozenBaseline(job, payments) {
     // Heal double-counted baselines (openBalance + payment while open still =
     // full invoice total). Simple invoices never owe more than the invoice.
     const inv = invoiceTotal(job);
-    if (inv > 0 && locked > inv + 0.009 && !isProgressInvoiceJob(job)) {
+    // Never owe more than the current invoice face. Progress jobs used to skip
+    // this cap; Beth Rivkah #251825 then showed $33,395 due from a leftover
+    // $73,395 baseline against a $59,055 invoice (QBO remaining is $4,055).
+    // Raised draws are inv > locked — they do not hit this branch.
+    if (inv > 0 && locked > inv + 0.009) {
       return inv;
     }
     return locked;
@@ -221,14 +225,19 @@ export function rawBalance(job) {
     // Payment ledger says more owed than openBalance:
     // - Progress draw raised after payments → trust payments (invoice − paid)
     // - QBO already applied a payment the local list missed → trust openBalance
+    // isProgressInvoiceJob alone is not a raise: Beth Rivkah #251825 has an
+    // 80% line, so it looked "progress-like" while the baseline sat ABOVE the
+    // invoice. That is missing QBO payments, not a raised draw.
     if (fromPays > storedOpen + 0.009) {
-      const progressLike =
-        isProgressInvoiceJob(job) ||
+      const raisedAfterPay =
         (baseline != null &&
           inv > baseline + 0.009 &&
-          paidSum > 0 &&
-          paidSum / Math.max(baseline, 1) >= 0.3);
-      if (progressLike) return fromPays;
+          (isProgressInvoiceJob(job) ||
+            (paidSum > 0 && paidSum / Math.max(baseline, 1) >= 0.3))) ||
+        (baseline == null &&
+          isProgressInvoiceJob(job) &&
+          inv > storedOpen + paidSum + 0.009);
+      if (raisedAfterPay) return fromPays;
       return Math.max(0, storedOpen);
     }
     return fromPays;
@@ -285,7 +294,20 @@ export function amountPaid(job) {
   }
   // Live due (heals raised-after-pay stamps). Prefer ledger when still open.
   const due = openBalance(job);
-  if (due > 0.01 && pays.length) return sum;
+  if (due > 0.01 && pays.length) {
+    const fromPays = remainingBalance(job, pays);
+    // Trusted QBO remaining over a larger local remainder → extra QBO payments
+    // are not on the local list. Paid = invoice − QBO remaining.
+    if (
+      hasExplicitOpen &&
+      due <= storedOpen + 0.009 &&
+      fromPays > storedOpen + 0.009 &&
+      total > due + 0.009
+    ) {
+      return Math.max(sum, total - due);
+    }
+    return sum;
+  }
   // Fully paid in QBO/sync even when the local payment list is incomplete.
   if (
     due <= 0.01 &&

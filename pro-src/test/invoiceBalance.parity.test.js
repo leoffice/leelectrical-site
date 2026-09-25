@@ -92,6 +92,28 @@ const JOBS = [
   { name: "legacy single payment field", job: { invoiceNo: "1010", amount: "$450", payment: { amount: "$450", method: "Check", ref: "88" } } },
   { name: "notes balance fallback", job: { invoiceNo: "1011", amount: "$2,000", notes: "customer still owes $750" } },
   { name: "paid flag no openBalance", job: { invoiceNo: "1012", amount: "$1,250", paid: true } },
+  {
+    name: "Beth Rivkah 251825 oversized progress baseline",
+    job: {
+      invoiceNo: "251825",
+      amount: "$59,055",
+      openBalance: "$4,055",
+      paid: false,
+      paymentBaseline: 73395,
+      invoiceProgressPct: 100,
+      contractAmount: 43500,
+      estimateNo: "25469",
+      estimateLines: [{ amount: 43500 }],
+      invoiceLines: [
+        { qty: 0.8, unitPrice: 44700, amount: 35760, progressBilling: true },
+      ],
+      payments: [
+        { id: "a", amount: "$20000", date: "2026-07-10" },
+        { id: "b", amount: "$10000", date: "2026-06-05" },
+        { id: "c", amount: "$10000", date: "2026-05-07" },
+      ],
+    },
+  },
 ];
 
 describe("invoiceBalance server copy matches the client math", () => {
@@ -111,5 +133,13 @@ describe("invoiceBalance server copy matches the client math", () => {
     const job = JOBS.find((j) => j.name.includes("Goodness")).job;
     expect(server.openBalance(job)).toBe(2300);
     expect(server.amountPaid(job)).toBe(4600);
+  });
+
+  it("Beth Rivkah 251825: QBO remaining $4,055, not the $33,395 inflated baseline", () => {
+    const job = JOBS.find((j) => j.name.includes("Beth Rivkah")).job;
+    expect(server.openBalance(job)).toBe(4055);
+    expect(server.amountPaid(job)).toBe(55000);
+    expect(clientOpenBalance(job)).toBe(4055);
+    expect(clientAmountPaid(job)).toBe(55000);
   });
 });

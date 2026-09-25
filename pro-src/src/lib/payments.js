@@ -88,7 +88,11 @@ function frozenBaseline(job, payments) {
     // Heal double-counted baselines (openBalance + payment while open still =
     // full invoice total). Simple invoices never owe more than the invoice.
     const inv = invoiceTotal(job);
-    if (inv > 0 && locked > inv + 0.009 && !isProgressInvoiceJob(job)) {
+    // Never owe more than the current invoice face. Progress jobs used to skip
+    // this cap; Beth Rivkah #251825 then showed $33,395 due from a leftover
+    // $73,395 baseline against a $59,055 invoice (QBO remaining is $4,055).
+    // Raised draws are inv > locked — they do not hit this branch.
+    if (inv > 0 && locked > inv + 0.009) {
       return inv;
     }
     return locked;
