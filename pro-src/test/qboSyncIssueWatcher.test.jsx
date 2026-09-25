@@ -140,4 +140,24 @@ describe("QboSyncIssueWatcher", () => {
     renderWatcher();
     expect(screen.queryByTestId("qbo-sync-issue-panel")).toBeNull();
   });
+
+  it("second ✕ on the snooze picker actually closes the panel", async () => {
+    mockCommands = [
+      {
+        id: "fail-5",
+        type: "record_payment",
+        status: "failed",
+        error: "QuickBooks monthly API limit reached",
+        updatedAt: Date.now(),
+      },
+    ];
+    renderWatcher();
+    await screen.findByTestId("qbo-sync-issue-panel");
+    fireEvent.click(screen.getByTestId("qbo-sync-issue-panel-close"));
+    expect(await screen.findByTestId("dismiss-snooze-panel")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("qbo-sync-issue-panel-close"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("qbo-sync-issue-panel")).toBeNull();
+    });
+  });
 });

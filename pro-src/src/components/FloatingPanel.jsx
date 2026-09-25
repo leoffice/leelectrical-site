@@ -115,66 +115,61 @@ export default function FloatingPanel({
   const pulseClass = urgent && !minimized ? " animate-insp-heartbeat" : "";
 
   if (minimized) {
+    // No full-screen wrapper — iOS WebKit still ate taps through
+    // `pointer-events-none` on a fixed inset-0 layer (Levi 2026-09-25 freeze).
     return (
-      <div
-        className="fixed inset-0 z-[70] pointer-events-none"
+      <button
+        type="button"
+        className={
+          "fixed z-[70] pointer-events-auto max-w-[min(90vw,18rem)] rounded-full shadow-lg border px-3.5 py-2 text-left text-sm font-bold truncate cursor-grab active:cursor-grabbing " +
+          (urgent
+            ? "bg-red-500/15 border-red-300/50 text-red-900 animate-insp-heartbeat"
+            : "bg-white border-slate-200 text-slate-800")
+        }
+        ref={nodeRef}
+        style={{ left: pos.x, top: pos.y }}
         role="dialog"
         aria-modal="false"
         data-floating-panel={testId || ""}
         data-sheet
         data-minimized="1"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onClick={() => {
+          // A drag that ended on this button isn't a tap — don't restore.
+          if (movedRef.current) return;
+          setMinimized(false);
+        }}
+        data-testid={testId ? testId + "-minimized" : "floating-panel-minimized"}
+        title="Restore"
       >
-        <button
-          type="button"
-          className={
-            "pointer-events-auto absolute max-w-[min(90vw,18rem)] rounded-full shadow-lg border px-3.5 py-2 text-left text-sm font-bold truncate cursor-grab active:cursor-grabbing " +
-            (urgent
-              ? "bg-red-500/15 border-red-300/50 text-red-900 animate-insp-heartbeat"
-              : "bg-white border-slate-200 text-slate-800")
-          }
-          ref={nodeRef}
-          style={{ left: pos.x, top: pos.y }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
-          onClick={() => {
-            // A drag that ended on this button isn't a tap — don't restore.
-            if (movedRef.current) return;
-            setMinimized(false);
-          }}
-          data-testid={testId ? testId + "-minimized" : "floating-panel-minimized"}
-          title="Restore"
-        >
-          <span className="mr-1.5 text-slate-400" aria-hidden>
-            ▢
-          </span>
-          {title}
-        </button>
-      </div>
+        <span className="mr-1.5 text-slate-400" aria-hidden>
+          ▢
+        </span>
+        {title}
+      </button>
     );
   }
 
   return (
     <div
-      className="fixed inset-0 z-[70] pointer-events-none"
+      className={
+        "fixed z-[70] pointer-events-auto max-h-[min(72vh,32rem)] rounded-2xl shadow-2xl border flex flex-col " +
+        widthClass +
+        " " +
+        shellClass +
+        pulseClass
+      }
+      ref={nodeRef}
+      style={{ left: pos.x, top: pos.y }}
       role="dialog"
       aria-modal="false"
       data-floating-panel={testId || ""}
       data-sheet
+      data-testid={testId || "floating-panel"}
     >
-      <div
-        className={
-          "pointer-events-auto absolute max-h-[min(72vh,32rem)] rounded-2xl shadow-2xl border flex flex-col " +
-          widthClass +
-          " " +
-          shellClass +
-          pulseClass
-        }
-        ref={nodeRef}
-        style={{ left: pos.x, top: pos.y }}
-        data-testid={testId || "floating-panel"}
-      >
         <div
           className={
             "flex items-center gap-2 px-3 py-2.5 border-b cursor-grab active:cursor-grabbing select-none touch-none " +
@@ -205,6 +200,7 @@ export default function FloatingPanel({
             aria-label="Close"
             className="w-7 h-7 rounded-full bg-slate-100/90 text-slate-500 font-bold text-xs shrink-0"
             onClick={onClose}
+            data-testid={testId ? testId + "-close" : "floating-panel-close"}
           >
             ✕
           </button>
@@ -212,7 +208,6 @@ export default function FloatingPanel({
         <div className="overflow-y-auto lg-scroll-hidden px-4 py-3 pb-4" data-testid="sheet-body">
           {children}
         </div>
-      </div>
     </div>
   );
 }

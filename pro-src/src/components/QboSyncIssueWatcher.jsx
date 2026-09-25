@@ -61,6 +61,19 @@ export default function QboSyncIssueWatcher() {
     setOpen(false);
   };
 
+  // First ✕ = snooze picker; second ✕ while picking actually closes
+  // (PromptSurface lockout rule). Toggling forever left the panel stuck
+  // over the app (Levi 2026-09-25 freeze).
+  const handleClose = () => {
+    setSnoozing((s) => {
+      if (s) {
+        Promise.resolve().then(() => close());
+        return false;
+      }
+      return true;
+    });
+  };
+
   const onDismiss = () => {
     setDismissed(dismissIssueIds(issues.commandIds, dismissed));
     close();
@@ -126,7 +139,7 @@ export default function QboSyncIssueWatcher() {
   return (
     <FloatingPanel
       title={snoozing ? "Remind me later" : "QuickBooks sync issue"}
-      onClose={() => setSnoozing((v) => !v)}
+      onClose={handleClose}
       testId="qbo-sync-issue-panel"
       urgent={!snoozing}
       minimizable

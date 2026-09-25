@@ -958,7 +958,7 @@ export default function PendingPaymentPrompts() {
 
   return (
     <div
-      className="fixed z-[65] left-2 right-2 lg:right-auto lg:left-[calc(16rem+0.75rem)] top-[4.5rem] lg:top-20 w-[min(100vw-1rem,28rem)] max-h-[min(82vh,40rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white shadow-2xl border border-slate-200 pointer-events-auto"
+      className="fixed z-[65] left-2 lg:left-[calc(16rem+0.75rem)] top-[4.5rem] lg:top-20 w-[min(100vw-1rem,28rem)] max-h-[min(82vh,40rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white shadow-2xl border border-slate-200 pointer-events-auto"
       data-testid="pending-payment-prompt"
       data-prompt-dock="rail"
       role="dialog"

@@ -14,11 +14,17 @@ describe("pending payment Ignore + tap feedback wiring", () => {
     expect(src).toMatch(/paymentJobRank/);
   });
 
-  it("keeps Where-does-it-go swipeable during background jobs load", () => {
+  it("parks Where-does-it-go in the left Transaction rail (no full-screen lock)", () => {
     const src = readFileSync(join(root, "src/components/PendingPaymentPrompts.jsx"), "utf8");
-    // Must register so store defers jobs apply while the card is open.
-    expect(src).toMatch(/registerSheet/);
-    expect(src).toMatch(/data-sheet="pending-payment"/);
+    // Levi 2026-09-08: never cover the app — rail dock + notification bar only.
+    expect(src).toMatch(/data-prompt-dock="rail"/);
+    // Left dock only — left+right stretch covered the phone (Levi 2026-09-25).
+    expect(src).not.toMatch(/left-2 right-2 lg:right-auto/);
+    expect(src).toMatch(/setNotificationBucket/);
+    expect(src).toMatch(/subscribeNotificationOpen/);
+    expect(src).not.toMatch(/registerSheet/);
+    expect(src).not.toMatch(/lockBodyScroll/);
+    expect(src).not.toMatch(/bg-black\/40/);
     // Chunked rank — never sync-scan ~4k jobs on the open frame.
     expect(src).toMatch(/rankJobsForPaymentAsync/);
     // Do not gate opening the card on loading (was freezing swipe until board ready).

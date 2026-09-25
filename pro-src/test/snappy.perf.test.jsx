@@ -78,6 +78,18 @@ describe("idle background polls", () => {
 });
 
 describe("floating card drag", () => {
+  it("does not mount a full-screen inset-0 wrapper that can eat iOS taps", () => {
+    const { container } = render(
+      <FloatingPanel title="Reminder" onClose={() => {}} testId="perf-panel">
+        <p>body</p>
+      </FloatingPanel>
+    );
+    const card = screen.getByTestId("perf-panel");
+    expect(card.className).toMatch(/fixed/);
+    expect(card.className).not.toMatch(/inset-0/);
+    expect(container.querySelector(".fixed.inset-0")).toBeNull();
+  });
+
   it("moves without re-rendering its contents", async () => {
     const countRef = { current: 0 };
     render(
