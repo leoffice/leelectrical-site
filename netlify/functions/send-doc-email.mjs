@@ -96,6 +96,7 @@ export default async (req) => {
       // Letterhead letter (+ any builder attachment) that must land in the
       // same email as the invoice — Levi 2026-08-10.
       extraAttachments: Array.isArray(body.extraAttachments) ? body.extraAttachments : [],
+      includePrimaryPdf: body.includePrimaryPdf !== false && body.includePrimaryPdf !== 0,
       probe,
       officeOnly,
     });

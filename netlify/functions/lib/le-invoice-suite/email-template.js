@@ -70,6 +70,103 @@ function prepareDoc(d) {
   return { docType, lines, subtotal, tax, total, balanceDue, isEstimate };
 }
 
+/** Optional extras: titled OPTIONAL, or $0 amount with a real unit price. */
+function isOptionalLine(l) {
+  const desc = String(l && l.description || '');
+  const amount = Number(l && l.amount) || 0;
+  const rate = Number(l && l.rate) || 0;
+  if (/^\s*optional\b/i.test(desc)) return true;
+  if (amount === 0 && rate > 0) return true;
+  return false;
+}
+
+function lineDisplayAmount(l) {
+  const amount = Number(l && l.amount) || 0;
+  if (amount) return amount;
+  const rate = Number(l && l.rate) || 0;
+  const qty = Number(l && l.qty) || 1;
+  return Math.round(rate * qty * 100) / 100;
+}
+
+/**
+ * Levi 2026-10-07: estimate emails were listing the same breakdown three times
+ * (custom LINE ITEMS card + "Line items:" in the greeting + QBO 1 X $ dump).
+ * One card. Greeting stays a greeting.
+ */
+function estimateLineItemsCard(d, lines, total, tax) {
+  const row = (l) => {
+    const optional = isOptionalLine(l);
+    const amt = lineDisplayAmount(l);
+    return `
+      <tr>
+        <td style="padding:10px 12px 10px 14px;border-bottom:1px solid #e6e9ee;font-size:14px;line-height:1.4;color:${T.text};vertical-align:top;">
+          ${nl2br(l.description)}
+          ${optional ? `<div style="font-size:11px;color:${T.green};font-weight:bold;margin-top:4px;">Optional — not in the total</div>` : ''}
+        </td>
+        <td width="92" style="width:92px;padding:10px 14px 10px 4px;border-bottom:1px solid #e6e9ee;text-align:right;white-space:nowrap;font-weight:bold;font-size:13px;color:${T.text};vertical-align:top;">${money(amt)}</td>
+      </tr>`;
+  };
+  const hasOptional = lines.some(isOptionalLine);
+  const requiredSum = lines
+    .filter((l) => !isOptionalLine(l))
+    .reduce((s, l) => s + lineDisplayAmount(l), 0);
+  const note = hasOptional
+    ? `<div style="padding:10px 14px 4px 14px;font-size:12px;line-height:1.45;color:${T.muted};">Each item is priced separately. Optional items are not in the total. Accept only the ones you want.</div>`
+    : `<div style="padding:10px 14px 4px 14px;font-size:12px;line-height:1.45;color:${T.muted};">Each item is priced separately. Accept only the ones you want.</div>`;
+  const taxRow = tax
+    ? `<tr>
+        <td style="padding:6px 14px 0 14px;font-size:13px;color:${T.muted};">Tax</td>
+        <td style="padding:6px 14px 0 14px;text-align:right;font-size:13px;color:${T.muted};">${money(tax)}</td>
+      </tr>`
+    : '';
+  return `
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation"
+         style="font-family:${T.font};border:1px solid #cde1d6;border-radius:8px;overflow:hidden;margin:0 0 16px 0;">
+    <tr><td style="background-color:${T.green};color:#ffffff;font-size:12px;font-weight:bold;letter-spacing:.08em;padding:10px 14px;">LINE ITEMS</td></tr>
+    <tr><td style="padding:0;">
+      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};table-layout:fixed;">
+        ${lines.map(row).join('')}
+      </table>
+      ${note}
+      <div style="padding:10px 14px 14px 14px;text-align:center;">${btnRow(d, true)}</div>
+      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};">
+        ${taxRow}
+        <tr>
+          <td style="padding:4px 12px 14px 14px;font-size:14px;font-weight:bold;color:${T.text};">Total</td>
+          <td width="92" style="width:92px;padding:4px 14px 14px 4px;text-align:right;white-space:nowrap;font-size:15px;font-weight:bold;color:${T.text};">${money(requiredSum || total)}</td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>`;
+}
+
+/**
+ * Drop a "Line items:" dump from the typed greeting so it cannot reprint
+ * the same breakdown the HTML card already shows.
+ */
+function stripDuplicateLineItemDump(message) {
+  let t = String(message || '');
+  if (!t) return '';
+  t = t.replace(/\r\n/g, '\n').replace(/<br\s*\/?>/gi, '\n');
+  t = t.replace(
+    /\n*Line items:\s*\n[\s\S]*?(?=\n(?:The PDF is attached\.?|Questions\?|Thank you,|$))/i,
+    '\n'
+  );
+  // One-line dump: "Line items: - item: $350.00 Each item is priced separately…"
+  t = t.replace(
+    /\n*Line items:\s*[-•][\s\S]*?(?=\n(?:The PDF is attached\.?|Questions\?|Thank you,|$))/i,
+    '\n'
+  );
+  // Bullet leftovers: em-dash, hyphen, or "item.: $350.00" (estimate 201987).
+  t = t.replace(/^\s*[-•]\s+.+\s[—–-]\s*\$[\d,]+(?:\.\d{2})?\s*$/gim, '');
+  t = t.replace(/^\s*[-•]\s+.+:\s*\$[\d,]+(?:\.\d{2})?\s*$/gim, '');
+  t = t.replace(/^\s*\d+\s*X\s*\$[\d,]+(?:\.\d{2})?\s*$/gim, '');
+  t = t.replace(/\n*Each item is priced separately[^\n]*\n?/gi, '\n');
+  t = t.replace(/\n*Accept only the ones you want\.?\n?/gi, '\n');
+  t = t.replace(/\n{3,}/g, '\n\n');
+  return t.trim();
+}
+
 function btnCell(label, href, bg) {
   return `
       <td style="border-radius:4px;background-color:${bg};text-align:center;">
@@ -95,11 +192,16 @@ function btnRow(d, isEstimate) {
  * No letterhead, no signature, no Powered-by — those come from
  * emailBranding.buildBrandedEmailHtml (APPROVED STANDARD).
  */
+function looksLikePricedDump(value) {
+  return (String(value || '').match(/\$\d/g) || []).length >= 2;
+}
+
 function buildEmailBodyHTML(d) {
   const { docType, lines, subtotal, tax, total, balanceDue, isEstimate } = prepareDoc(d);
+  const greeting = stripDuplicateLineItemDump(d.topMessage || '');
 
   const customFieldRows = (d.customFields || [])
-    .filter((c) => c && c.value)
+    .filter((c) => c && c.value && !looksLikePricedDump(c.value))
     .map((c) => `
       <tr class="le-fieldrow">
         <td class="le-fieldlabel" style="font-size:16px;font-weight:bold;vertical-align:top;padding:8px 5px 0 0;width:100px;white-space:nowrap;">${esc(c.label)}</td>
@@ -126,6 +228,16 @@ function buildEmailBodyHTML(d) {
       <td style="text-align:right;padding:0 0 12px 0;font-size:14px;">${esc(value)}</td>
     </tr>`;
 
+  const invoiceBanner = `
+  <table width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="font-family:${T.font};width:100%;background-color:${T.bannerBg};text-align:center;border-radius:8px;">
+    <tr><td style="padding:24px 12px 18px 12px;">
+      <div style="font-size:14px;font-weight:bold;color:${T.text};">${'DUE ' + esc(d.dueDate)}</div>
+      <div style="font-size:40px;font-weight:bold;color:${T.text};padding:8px 0 12px 0;">${money(d.amountDue)}</div>
+      <div style="padding:0 0 6px 0;">${btnRow(d, false)}</div>
+    </td></tr>
+  </table>`;
+
   return `
 <style>
   .le-fieldrow td { word-break: normal; overflow-wrap: anywhere; }
@@ -139,20 +251,12 @@ function buildEmailBodyHTML(d) {
   <div style="font-size:12px;text-align:center;color:${T.muted};margin-bottom:12px;letter-spacing:.04em;">
     ${docType}&nbsp;&nbsp; ${esc(d.docNumber)} DETAILS</div>
 
-  <!-- amount banner + CTA -->
-  <table width="100%" cellpadding="0" cellspacing="0" border="0"
-         style="font-family:${T.font};width:100%;background-color:${T.bannerBg};text-align:center;border-radius:8px;">
-    <tr><td style="padding:24px 12px 18px 12px;">
-      <div style="font-size:14px;font-weight:bold;color:${T.text};">${isEstimate ? 'TOTAL' : 'DUE ' + esc(d.dueDate)}</div>
-      <div style="font-size:40px;font-weight:bold;color:${T.text};padding:8px 0 12px 0;">${money(d.amountDue)}</div>
-      <div style="padding:0 0 6px 0;">${btnRow(d, isEstimate)}</div>
-    </td></tr>
-  </table>
-
-  ${d.topMessage ? `
-  <div style="font-size:15px;line-height:1.5;text-align:left;padding:16px 0 0 0;">
-    <p style="margin:12px 0;">${nl2br(d.topMessage)}</p>
+  ${greeting ? `
+  <div style="font-size:15px;line-height:1.5;text-align:left;padding:4px 0 16px 0;">
+    <p style="margin:0;">${nl2br(greeting)}</p>
   </div>` : ''}
+
+  ${isEstimate ? estimateLineItemsCard(d, lines, total, tax) : invoiceBanner}
 
   <!-- bill to -->
   <div style="background-color:${T.sectionBg};padding:16px 14px;margin:16px 0 0 0;border-radius:8px;">
@@ -166,6 +270,7 @@ function buildEmailBodyHTML(d) {
     </table>
   </div>
 
+  ${isEstimate ? '' : `
   <!-- line items -->
   <div style="border-bottom:${T.rule};padding:18px 0;">
     ${d.serviceDate ? `<div style="font-size:14px;color:${T.muted};padding:4px 0 0 0;">${esc(d.serviceDate)}</div>` : ''}
@@ -178,10 +283,10 @@ function buildEmailBodyHTML(d) {
       ${totalsRow('Subtotal', money(subtotal))}
       ${totalsRow('Tax', money(tax))}
       ${totalsRow('Total', money(total))}
-      ${isEstimate ? '' : totalsRow('Balance due', money(balanceDue))}
+      ${totalsRow('Balance due', money(balanceDue))}
     </table>
   </div>
-  <div style="clear:both;"></div>
+  <div style="clear:both;"></div>`}
 
   ${(d.paymentMessageHtml || d.paymentMessage) ? `
   <div style="font-size:14px;padding:14px 0;text-align:left;border-bottom:${T.rule};color:${T.muted};line-height:1.5;">
@@ -227,7 +332,7 @@ function buildEmailHTML(d) {
   const logoSrc = d.logoSrc || 'cid:companylogo';
 
   const customFieldRows = (d.customFields || [])
-    .filter((c) => c && c.value)
+    .filter((c) => c && c.value && !looksLikePricedDump(c.value))
     .map((c) => `
       <tr class="le-fieldrow">
         <td class="le-fieldlabel" style="font-size:18px;font-weight:bold;vertical-align:top;padding:10px 5px 0 5px;width:110px;white-space:nowrap;">${esc(c.label)}</td>
@@ -328,7 +433,7 @@ function buildEmailHTML(d) {
   </table>
 </td></tr>
 
-<!-- line items -->
+${isEstimate ? '' : `<!-- line items -->
 <tr><td style="border-bottom:${T.rule};padding:40px 40px;">
   ${d.serviceDate ? `<div style="font-size:16px;color:${T.muted};padding:10px 0 0 0;">${esc(d.serviceDate)}</div>` : ''}
   ${lineItems}
@@ -340,9 +445,9 @@ function buildEmailHTML(d) {
     ${totalsRow('Subtotal', money(subtotal))}
     ${totalsRow('Tax', money(tax))}
     ${totalsRow('Total', money(total))}
-    ${isEstimate ? '' : totalsRow('Balance due', money(balanceDue))}
+    ${totalsRow('Balance due', money(balanceDue))}
   </table>
-</td></tr>
+</td></tr>`}
 
 <!-- payment message (HTML form allows a clickable "Link" after Zelle) -->
 ${(d.paymentMessageHtml || d.paymentMessage) ? `
@@ -384,4 +489,9 @@ ${d.poweredByHtml ? `<tr><td style="padding:0;">${d.poweredByHtml}</td></tr>` : 
 </html>`;
 }
 
-module.exports = { buildEmailHTML, buildEmailBodyHTML, buildPayLink };
+module.exports = {
+  buildEmailHTML,
+  buildEmailBodyHTML,
+  buildPayLink,
+  stripDuplicateLineItemDump,
+};

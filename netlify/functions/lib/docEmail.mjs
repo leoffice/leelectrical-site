@@ -131,6 +131,7 @@ export async function sendDocEmail({
   message = "",
   subject: subjectIn = "",
   extraAttachments = [],
+  includePrimaryPdf = true,
   probe = false,
   officeOnly = false,
 }) {
@@ -336,7 +337,7 @@ export async function sendDocEmail({
     html,
     text,
     attachments: [
-      { filename, content: pdfAttachB64 },
+      ...(includePrimaryPdf !== false ? [{ filename, content: pdfAttachB64 }] : []),
       ...normalizeExtraAttachments(extraAttachments, filename),
       leLogoAttachment(),
     ],

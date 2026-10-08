@@ -214,6 +214,183 @@ describe("composed estimate email", () => {
     expect(rec.payload.pay).toBe("");
   });
 
+  it("lists the breakdown once — LINE ITEMS card, no QBO 1 X dump, no greeting dump", async () => {
+    const dump =
+      "Hi Mendy,\n\nYour estimate #25499 is ready.\n\nLine items:\n" +
+      "- Service — $2,200.00\n- Service — $3,300.00\n" +
+      "Each item is priced separately — not one combined job. Some items may be optional. Accept only the ones you want.\n\n" +
+      "The PDF is attached.\n\nQuestions? Reply to this email or call us anytime.";
+    await sendDocEmail({
+      job: EST_JOB,
+      kind: "estimate",
+      to: "customer@example.com",
+      pdfB64: PDF_B64,
+      filename: "Estimate-25499.pdf",
+      message: dump,
+    });
+    const html = sent.html;
+    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
+    expect((html.match(/View\/Accept Estimate/g) || []).length).toBe(1);
+    expect(html).toContain("100A upgrade");
+    expect(html).toContain("200A upgrade");
+    expect(html).not.toContain("1 X $");
+    expect(html).not.toContain("Line items:");
+    expect(html).toContain("Hi Mendy");
+    expect(html).toContain("The PDF is attached");
+    const descHits = (html.match(/100A upgrade/g) || []).length;
+    expect(descHits).toBe(1);
+    // Greeting sits above the card — not a second dump below it.
+    const greetAt = html.indexOf("Hi Mendy");
+    const cardAt = html.indexOf("LINE ITEMS");
+    expect(greetAt).toBeGreaterThan(-1);
+    expect(cardAt).toBeGreaterThan(greetAt);
+  });
+
+  it("strips the Aaron test-email dump — one card, no 1 X $, no Line items list", async () => {
+    const dump =
+      "Hi Aaron,\n\nYour estimate #201988 is ready.\n\nLine items:\n" +
+      "- Install a 40-amp EV charger circuit from the laundry-room subpanel: 10 feet in the wall, 15 feet of outdoor cable to the charger. Price does not include the charger. — $1,490.00\n" +
+      "- Electrical permit filing, including filing fees and inspection appointments. — $1,830.00\n" +
+      "- Assist with rebate program paperwork and application preparation. Final submission is the customer's responsibility. — $560.00\n" +
+      "Each item is priced separately — not one combined job. Some items may be optional. Accept only the ones you want.\n\n" +
+      "The PDF is attached.\n\nQuestions? Reply to this email or call us anytime.\n\nThank you,\nBLZ Electric\nleelectrical.us";
+    const job = {
+      id: "local-aaron-balken-249-windsor-20261007",
+      customer: "Aaron Balken",
+      email: "dabalk66@gmail.com",
+      estimateNo: "201988",
+      amount: "$3,880",
+      address: "249 Windsor Way, Hillside, NJ 07205",
+      estimateLines: [
+        {
+          description:
+            "Install a 40-amp EV charger circuit from the laundry-room subpanel: 10 feet in the wall, 15 feet of outdoor cable to the charger. Price does not include the charger.",
+          qty: 1,
+          unitPrice: 1490,
+          amount: 1490,
+        },
+        {
+          description: "Electrical permit filing, including filing fees and inspection appointments.",
+          qty: 1,
+          unitPrice: 1830,
+          amount: 1830,
+        },
+        {
+          description:
+            "Assist with rebate program paperwork and application preparation. Final submission is the customer's responsibility.",
+          qty: 1,
+          unitPrice: 560,
+          amount: 560,
+        },
+        {
+          description:
+            "OPTIONAL, not included in the total. Additional cost to run the same 40-amp circuit from the main panel instead.",
+          qty: 1,
+          unitPrice: 850,
+          amount: 0,
+        },
+        {
+          description:
+            "OPTIONAL, not included in the total. Service upgrade from 100 amp to 200 amp, including removing the old equipment, boosting the new equipment, and new grounding.",
+          qty: 1,
+          unitPrice: 3690,
+          amount: 0,
+        },
+      ],
+    };
+    await sendDocEmail({
+      job,
+      kind: "estimate",
+      to: "office@leelectrical.us",
+      pdfB64: PDF_B64,
+      filename: "Estimate-201988.pdf",
+      message: dump,
+    });
+    const html = sent.html;
+    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
+    expect(html).not.toContain("1 X $");
+    expect(html).not.toContain("Line items:");
+    expect((html.match(/laundry-room subpanel/g) || []).length).toBe(1);
+    expect(html).toContain("Hi Aaron");
+    expect(html).toContain("The PDF is attached");
+    expect(html).toContain("Optional — not in the total");
+    expect(html).toContain("$1,490.00");
+    expect(html).toContain("$850.00");
+    expect(html).toContain("$3,690.00");
+    expect(html).toContain("$3,880.00");
+    expect(html).not.toContain("$8,420.00");
+  });
+
+  it("strips estimate 201987 — one card, no 1 X $, no Line items list", async () => {
+    const dump =
+      "Hi Yakov Malka,\n\nYour estimate #201987 is ready.\n\nLine items:\n" +
+      "- Lower existing single box with outlet and switch approximately one foot.: $350.00\n" +
+      "- Install new outlet on existing line for dishwasher.: $280.00\n" +
+      "- New dedicated circuit for kitchen counter from basement panel.: $850.00\n" +
+      "- Clean up exposed wiring above range for hood; install in a proper box.: $80.00\n" +
+      "Each item is priced separately — not one combined job. Some items may be optional. Accept only the ones you want.\n\n" +
+      "The PDF is attached.\n\nQuestions? Reply to this email or call us anytime.\n\nThank you,\nBLZ Electric\nleelectrical.us";
+    const job = {
+      id: "local-1791392680421",
+      customer: "Yakov Malka",
+      personName: "Yakov Malka",
+      email: "jhmalka@gmail.com",
+      estimateNo: "201987",
+      amount: "$1,560",
+      address: "682 Montgomery Street, Brooklyn, NY 11213",
+      estimateLines: [
+        { description: "Lower existing single box with outlet and switch approximately one foot.", qty: 1, unitPrice: 350, amount: 350 },
+        { description: "Install new outlet on existing line for dishwasher.", qty: 1, unitPrice: 280, amount: 280 },
+        { description: "New dedicated circuit for kitchen counter from basement panel.", qty: 1, unitPrice: 850, amount: 850 },
+        { description: "Clean up exposed wiring above range for hood; install in a proper box.", qty: 1, unitPrice: 80, amount: 80 },
+      ],
+    };
+    await sendDocEmail({
+      job,
+      kind: "estimate",
+      to: "jhmalka@gmail.com",
+      pdfB64: PDF_B64,
+      filename: "Estimate-201987.pdf",
+      message: dump,
+    });
+    const html = sent.html;
+    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
+    expect(html).not.toContain("1 X $");
+    expect(html).not.toContain("Line items:");
+    expect((html.match(/kitchen counter from basement panel/g) || []).length).toBe(1);
+    expect(html).toContain("Hi Yakov");
+    expect(html).toContain("The PDF is attached");
+    // Levi 2026-10-08: 201987 printed every price twice (green card + QBO dump
+    // under Bill to). Each amount belongs on the card once.
+    expect((html.match(/\$350\.00/g) || []).length).toBe(1);
+    expect((html.match(/\$280\.00/g) || []).length).toBe(1);
+    expect((html.match(/\$850\.00/g) || []).length).toBe(1);
+    expect((html.match(/\$80\.00/g) || []).length).toBe(1);
+    expect(html).toContain("$1,560.00");
+    const billAt = html.indexOf("Bill to");
+    const cardAt = html.indexOf("LINE ITEMS");
+    expect(cardAt).toBeGreaterThan(-1);
+    expect(billAt).toBeGreaterThan(cardAt);
+    expect(html.slice(billAt)).not.toContain("$350.00");
+    expect(sent.text).not.toContain("Line items:");
+    expect(sent.text).not.toContain("1 X $");
+  });
+
+  it("omits the generated PDF when includePrimaryPdf is false", async () => {
+    await sendDocEmail({
+      job: EST_JOB,
+      kind: "estimate",
+      to: "customer@example.com",
+      pdfB64: PDF_B64,
+      filename: "Estimate-25499.pdf",
+      includePrimaryPdf: false,
+      extraAttachments: [{ filename: "Rebate.pdf", contentB64: PDF_B64 }],
+    });
+    const names = sent.attachments.map((a) => a.filename);
+    expect(names).not.toContain("Estimate-25499.pdf");
+    expect(names).toContain("Rebate.pdf");
+  });
+
   it("stores the estimate PDF under est- key", async () => {
     const res = await sendDocEmail({
       job: EST_JOB,
