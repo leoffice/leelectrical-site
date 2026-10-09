@@ -387,6 +387,27 @@ describe("payments ledger", () => {
     expect(remainingBalance(beth, beth.payments)).toBe(19055);
   });
 
+  it("Beth Rivkah #251825: leftover remainder in openBalance does not stick as due", () => {
+    // Screenshot shape: paid $40k + due $33,395 written into openBalance.
+    const beth = {
+      id: "qbo-251825",
+      invoiceNo: "251825",
+      amount: "$59,055",
+      openBalance: 33395,
+      paid: false,
+      paymentBaseline: 73395,
+      notes: "Open balance $4,055 of $59,055 (QBO)",
+      followUp: { type: "Payment / collect", text: "Collect $4,055 (of $59,055)" },
+      payments: [
+        { id: "qbo-19972", amount: "$20000", method: "Check", date: "2026-07-10" },
+        { id: "qbo-19912", amount: "$10000", method: "Other", date: "2026-06-05" },
+        { id: "qbo-19877", amount: "$10000", method: "Other", date: "2026-05-07" },
+      ],
+    };
+    expect(openBalance(beth)).toBe(4055);
+    expect(amountPaid(beth)).toBe(55000);
+  });
+
   it("QBO full-pay with incomplete local ledger still shows paid (no false reopen)", () => {
     const qboPaid = {
       id: "qbo-full",

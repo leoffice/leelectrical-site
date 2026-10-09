@@ -114,6 +114,23 @@ const JOBS = [
       ],
     },
   },
+  {
+    name: "Beth Rivkah leftover remainder written into openBalance",
+    job: {
+      invoiceNo: "251825",
+      amount: "$59,055",
+      openBalance: 33395,
+      paid: false,
+      paymentBaseline: 73395,
+      notes: "Open balance $4,055 of $59,055 (QBO)",
+      followUp: { type: "Payment / collect", text: "Collect $4,055 (of $59,055)" },
+      payments: [
+        { id: "a", amount: "$20000", date: "2026-07-10" },
+        { id: "b", amount: "$10000", date: "2026-06-05" },
+        { id: "c", amount: "$10000", date: "2026-05-07" },
+      ],
+    },
+  },
 ];
 
 describe("invoiceBalance server copy matches the client math", () => {
@@ -136,7 +153,15 @@ describe("invoiceBalance server copy matches the client math", () => {
   });
 
   it("Beth Rivkah 251825: QBO remaining $4,055, not the $33,395 inflated baseline", () => {
-    const job = JOBS.find((j) => j.name.includes("Beth Rivkah")).job;
+    const job = JOBS.find((j) => j.name === "Beth Rivkah 251825 oversized progress baseline").job;
+    expect(server.openBalance(job)).toBe(4055);
+    expect(server.amountPaid(job)).toBe(55000);
+    expect(clientOpenBalance(job)).toBe(4055);
+    expect(clientAmountPaid(job)).toBe(55000);
+  });
+
+  it("Beth Rivkah 251825: leftover $33,395 written into openBalance still shows $4,055", () => {
+    const job = JOBS.find((j) => j.name.includes("leftover remainder")).job;
     expect(server.openBalance(job)).toBe(4055);
     expect(server.amountPaid(job)).toBe(55000);
     expect(clientOpenBalance(job)).toBe(4055);

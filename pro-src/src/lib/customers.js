@@ -86,6 +86,14 @@ export function rawBalance(job) {
     return 0;
   }
 
+  // Leftover remainder written into openBalance (Beth Rivkah #251825: paid
+  // $40,000 + due $33,395 = old $73,395 baseline, not the $59,055 invoice).
+  if (hasExplicitOpen && inv > 0.01 && paidSum + storedOpen > inv + 0.01) {
+    const noteBal = parseBalanceFromNotes(job);
+    if (noteBal != null && noteBal + 0.01 < storedOpen) return Math.max(0, noteBal);
+    if (paidSum > 0) return Math.max(0, inv - paidSum);
+  }
+
   if (pays.length) {
     const fromPays = remainingBalance(job, pays);
     if (!hasExplicitOpen) return fromPays;
@@ -371,14 +379,10 @@ export function amountPaid(job) {
   const due = openBalance(job);
   if (due > 0.01 && pays.length) {
     const fromPays = remainingBalance(job, pays);
-    // Trusted QBO remaining over a larger local remainder → extra QBO payments
-    // are not on the local list. Paid = invoice − QBO remaining.
-    if (
-      hasExplicitOpen &&
-      due <= storedOpen + 0.009 &&
-      fromPays > storedOpen + 0.009 &&
-      total > due + 0.009
-    ) {
+    // Trusted remaining (QBO / notes) is below the local remainder — extra
+    // QBO payments are not on the local list. Paid = invoice − remaining so
+    // the card adds up (Beth Rivkah #251825 leftover $33,395 in openBalance).
+    if (fromPays > due + 0.009 && total > due + 0.009) {
       return Math.max(sum, total - due);
     }
     return sum;
