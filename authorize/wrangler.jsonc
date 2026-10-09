@@ -1,0 +1,17 @@
+{
+  "name": "le-authorize-form",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-09",
+  "workers_dev": true,
+  "account_id": "10814e112c804139472eef626faf73e5",
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "rules": [
+    { "type": "Text", "globs": ["**/*.html"], "fallthrough": false }
+  ],
+  "routes": [
+    { "pattern": "www.leelectrical.us/authorize", "zone_name": "leelectrical.us" },
+    { "pattern": "www.leelectrical.us/authorize/*", "zone_name": "leelectrical.us" },
+    { "pattern": "leelectrical.us/authorize", "zone_name": "leelectrical.us" },
+    { "pattern": "leelectrical.us/authorize/*", "zone_name": "leelectrical.us" }
+  ]
+}

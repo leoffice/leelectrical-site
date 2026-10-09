@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Service Call Authorization — BLZ Electric</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --brand:#14532d; }
+  * { box-sizing:border-box; }
+  html { height:100%; }
+  html, body { margin:0; }
+  body { min-height:100%; min-height:100dvh; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--ink); overflow-x:hidden; overflow-y:scroll; -webkit-overflow-scrolling:touch; touch-action:pan-y; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:28px 16px 22px; text-align:center; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+  header img { height:132px; width:auto; max-width:min(100%,340px); object-fit:contain; }
+  header .name { font-weight:800; font-size:22px; letter-spacing:-.02em; margin-top:6px; }
+  header .sub { color:var(--muted); font-size:14px; margin-top:2px; }
+  main { max-width:32rem; margin:0 auto; padding:22px 16px calc(48px + env(safe-area-inset-bottom)); }
+  h1 { font-size:28px; line-height:1.15; margin:0 0 4px; font-weight:800; }
+  h1 span { color:var(--brand); }
+  .formname { color:var(--muted); margin:0 0 16px; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:18px 16px; margin:0 0 14px; }
+  .k { font-size:10px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:0 0 4px; }
+  .field { margin:0 0 14px; }
+  .field:last-child { margin-bottom:0; }
+  input[type=text], input[type=email], textarea {
+    width:100%; border:0; border-bottom:1px solid var(--line); background:transparent;
+    font:inherit; font-size:16px; color:var(--ink); padding:6px 0 8px;
+  }
+  input:focus, textarea:focus { outline:none; border-bottom-color:var(--brand); }
+  .choice { display:flex; flex-direction:column; gap:8px; }
+  .choice label { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:14px; padding:12px; background:#fff; }
+  .choice label.on { border-color:#86efac; background:#f0fdf4; }
+  .choice b { display:block; font-size:15px; }
+  .choice small { display:block; color:var(--muted); font-size:13px; margin-top:2px; }
+  .legal-wrap { position:relative; }
+  .legal {
+    max-height:min(46vh, 340px);
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:14px 14px 22px;
+    background:#fff;
+    font-size:13.5px;
+    line-height:1.55;
+    color:#334155;
+  }
+  .legal h2 { font-size:14px; font-weight:800; color:var(--ink); margin:16px 0 6px; }
+  .legal h2:first-child { margin-top:0; }
+  .legal p { margin:0 0 10px; }
+  .legal ol { margin:0 0 10px; padding-left:18px; }
+  .legal li { margin:0 0 6px; }
+  .legal .end { margin:18px 0 4px; font-weight:800; color:var(--ink); }
+  .legal-fade {
+    position:absolute; left:1px; right:12px; bottom:0; height:56px;
+    background:linear-gradient(transparent, #fff);
+    pointer-events:none;
+    border-radius:0 0 12px 12px;
+  }
+  .legal-wrap.read .legal-fade { display:none; }
+  .legal-wrap.locked .legal { background:#f8fafc; }
+  button.agree, button.submit { width:100%; border:0; border-radius:14px; padding:15px 16px; font-size:17px; font-weight:800; color:#fff; background:#94a3b8; }
+  button.agree.ready, button.submit.ready { background:#166534; }
+  button.agree.done { background:#14532d; }
+  .modes { display:flex; gap:8px; margin:0 0 12px; }
+  .modes button { flex:1; border-radius:12px; padding:10px; font-weight:750; font-size:14px; border:1px solid var(--line); background:#fff; color:#475569; }
+  .modes button.on { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .padwrap { width:100%; height:140px; border:2px dashed #cbd5e1; border-radius:16px; background:#fff; overflow:hidden; }
+  .padwrap canvas { width:100%; height:100%; display:block; touch-action:none; border:0; border-radius:0; }
+  .hint { color:var(--muted); font-size:13px; line-height:1.4; margin:0 0 12px; }
+  label.copy { display:flex; gap:10px; align-items:flex-start; font-size:14px; margin:0 0 14px; }
+  .ok { background:#f0fdf4; border:1px solid #86efac; border-radius:16px; padding:16px; }
+  .sigshow img { height:46px; background:#fff; border:1px dashed #cbd5e1; border-radius:12px; padding:6px; }
+  .hidden { display:none !important; }
+  .check { color:var(--brand); font-weight:800; }
+  .agreed-stamp { display:none; margin:12px 0 0; padding:10px 12px; border-radius:12px; background:#f0fdf4; border:1px solid #86efac; font-size:13px; color:#14532d; font-weight:700; }
+  .agreed-stamp.on { display:block; }
+</style>
+</head>
+<body>
+<header>
+  <img src="https://www.leelectrical.us/app/pro/le-logo.png" alt="BLZ Electric">
+  <div class="name">BLZ Electric</div>
+  <div class="sub">Brooklyn · leelectrical.us</div>
+</header>
+<main>
+  <h1><span>Service Call Authorization</span></h1>
+  <p class="formname">Read the agreement. Scroll to the end. Then press Agree. Nothing is charged on this page.</p>
+
+  <section id="form">
+    <div class="card">
+      <div class="field"><div class="k">Customer</div><input id="owner" type="text" value="Yakov Malka"></div>
+      <div class="field"><div class="k">Address</div><input id="addr" type="text" value="682 Montgomery Street, Brooklyn, NY 11213"></div>
+      <div class="field">
+        <div class="k">This visit</div>
+        <div class="choice" id="kindWrap">
+          <label class="on" data-kind="standard">
+            <input type="radio" name="kind" value="standard" checked>
+            <span><b>Standard service call · $240</b><small>First 45 minutes</small></span>
+          </label>
+          <label data-kind="emergency">
+            <input type="radio" name="kind" value="emergency">
+            <span><b>Same-day emergency · $315</b><small>First 45 minutes</small></span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="legalCard">
+      <div class="k">Service Call Authorization Agreement</div>
+      <p class="hint" id="scrollHint">Scroll all the way down. Agree stays gray until you reach the end.</p>
+      <div class="legal-wrap" id="legalWrap">
+        <div class="legal" id="legalBox" tabindex="0">
+          <h2>1. Who this is</h2>
+          <p>This Service Call Authorization Agreement (“Agreement”) is between you, the customer named on this page, and BLZ Electric Inc. (“BLZ,” “we,” “us”), for electrical service at the address on this page.</p>
+          <p>By scrolling to the end and pressing Agree, you confirm you had a chance to read this Agreement and you accept it.</p>
+
+          <h2>2. What you are authorizing</h2>
+          <p>You authorize BLZ to come to the address, diagnose the electrical problem, and perform the service work that is reasonably needed for this visit. This is a service call. It is not a construction contract, not a capital-improvement certificate, and not a promise that the existing wiring, panel, or devices were installed correctly before we arrived.</p>
+          <p>Diagnosis may include testing, opening covers, checking the panel, and tracing circuits. If more work is needed than this visit covers, we will tell you before doing that extra work as a separate job.</p>
+
+          <h2>3. Rates for this visit</h2>
+          <p>These are the only rates for this authorization:</p>
+          <ol>
+            <li>Standard service call: <b>$240</b> for the first 45 minutes.</li>
+            <li>Same-day emergency: <b>$315</b> for the first 45 minutes.</li>
+            <li>Each extra hour after the first 45 minutes is <b>$200</b>.</li>
+            <li>A partial extra hour counts as a whole extra hour.</li>
+            <li>Materials are billed at cost.</li>
+          </ol>
+          <p>The visit type you selected on this page (standard or same-day emergency) is the first-45-minute rate that applies unless we agree otherwise in writing before the work starts.</p>
+
+          <h2>4. Card on file — nothing charged now</h2>
+          <p>When you approve this page, your card is saved so we can bill the finished visit. <b>Your card is not charged on this page.</b> No hold is taken here for the visit fee.</p>
+          <p>A charge is made only after a person at BLZ marks the service done and an invoice for this visit is generated. The invoice is what you pay: the first-45-minute rate, extra hours if any, and materials at cost.</p>
+          <p>You authorize BLZ to charge the saved card for that invoice when it is generated. If the card cannot be charged, you still owe the invoice and we may send a pay link or bill you another way on file.</p>
+
+          <h2>5. Access and existing conditions</h2>
+          <p>You will give safe access to the work area, the panel, and any meters or devices we need to see. You tell us about known hazards, prior flooding, open walls, or work already started by others.</p>
+          <p>BLZ is not responsible for hidden defects, illegal prior work, or damage that was already there. If we find an unsafe condition, we may stop and tell you what is needed before continuing.</p>
+
+          <h2>6. Invoice and copy</h2>
+          <p>After the visit is marked done, you will get an invoice. If you check “Email me a copy” on this page, we will also email a copy of this authorization to the address you enter.</p>
+          <p>Keep a copy for your records. This electronic Agreement, your Agree tap, and your signature are the authorization on file for this visit.</p>
+
+          <h2>7. Electronic agreement</h2>
+          <p>You agree that pressing Agree after scrolling to the end, and then signing, is the same as signing a paper authorization. The time of your Agree tap is recorded with this form.</p>
+          <p>New York law governs this Agreement. The job address is in New York unless this page says otherwise.</p>
+
+          <p class="end">End of Agreement. If you agree, press Agree below.</p>
+        </div>
+        <div class="legal-fade" id="legalFade"></div>
+      </div>
+      <button class="agree" id="agree" type="button" disabled>Agree</button>
+      <div class="agreed-stamp" id="agreedStamp"></div>
+    </div>
+
+    <div class="card hidden" id="signCard">
+      <div class="k">Signature</div>
+      <p class="hint">Draw with your finger, or type the name. Submit stays gray until you sign.</p>
+      <div class="modes">
+        <button type="button" id="modeDraw" class="on">Draw</button>
+        <button type="button" id="modeType">Type</button>
+      </div>
+      <label id="nameWrap" class="hidden" style="display:none">
+        <input id="typed" type="text" placeholder="Type the full name" autocomplete="name">
+      </label>
+      <div class="padwrap"><canvas id="pad" width="640" height="180"></canvas></div>
+    </div>
+
+    <div id="afterAgree" class="hidden">
+      <label class="copy"><input id="emailCopy" type="checkbox"> Email me a copy of this authorization</label>
+      <div class="field" id="emailWrap">
+        <div class="k">Email for the copy</div>
+        <input id="email" type="email" value="jhmalka@gmail.com">
+      </div>
+      <button class="submit" id="send" type="button" disabled>Submit</button>
+    </div>
+  </section>
+
+  <section id="done" class="hidden">
+    <div class="ok">
+      <strong>Authorized.</strong>
+      <p>The card is on file. Nothing was charged.</p>
+      <p id="mailNote" class="hint"></p>
+      <p class="check" id="copyMark"></p>
+      <p class="check" id="agreeMark"></p>
+      <div class="k">Signature</div>
+      <div class="sigshow"><img id="customerSig" alt="Customer signature"></div>
+      <p class="hint" id="doneFacts"></p>
+      <p class="hint">On an estimate, this screen would close and take you back to Review and Accept, with a check next to Email me a copy if that box was on.</p>
+    </div>
+  </section>
+</main>
+<script>
+const pad = document.getElementById("pad");
+const ctx = pad.getContext("2d");
+const send = document.getElementById("send");
+const agreeBtn = document.getElementById("agree");
+const legalBox = document.getElementById("legalBox");
+const legalWrap = document.getElementById("legalWrap");
+let mode = "draw", drawing = false, inked = false;
+let scrolledEnd = false, agreed = false, agreedAt = "";
+function blank() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pad.width, pad.height);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, pad.width, pad.height);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(2, 2, pad.width - 4, pad.height - 4);
+  ctx.clip();
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+}
+blank();
+function atEnd() {
+  const extra = 16;
+  return legalBox.scrollHeight - legalBox.clientHeight - legalBox.scrollTop <= extra;
+}
+function checkScroll() {
+  if (agreed) return;
+  if (legalBox.scrollHeight <= legalBox.clientHeight + 2 || atEnd()) {
+    scrolledEnd = true;
+    legalWrap.classList.add("read");
+    agreeBtn.disabled = false;
+    agreeBtn.className = "agree ready";
+    document.getElementById("scrollHint").textContent = "You reached the end. Press Agree.";
+  }
+}
+function refresh() {
+  const named = mode === "type" && document.getElementById("typed").value.trim().length > 1;
+  const ready = agreed && (named || (mode === "draw" && inked));
+  send.disabled = !ready;
+  send.className = ready ? "submit ready" : "submit";
+}
+function pos(e) {
+  const r = pad.getBoundingClientRect();
+  const s = e.touches ? e.touches[0] : e;
+  return { x: ((s.clientX - r.left) / r.width) * pad.width, y: ((s.clientY - r.top) / r.height) * pad.height };
+}
+function start(e) {
+  if (mode !== "draw") return;
+  e.preventDefault();
+  drawing = true;
+  const p = pos(e);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y);
+}
+function move(e) {
+  if (!drawing || mode !== "draw") return;
+  e.preventDefault();
+  inked = true;
+  const p = pos(e);
+  ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+  refresh();
+}
+pad.addEventListener("mousedown", start);
+pad.addEventListener("mousemove", move);
+pad.addEventListener("mouseup", () => drawing = false);
+pad.addEventListener("mouseleave", () => drawing = false);
+pad.addEventListener("touchstart", start, { passive: false });
+pad.addEventListener("touchmove", move, { passive: false });
+pad.addEventListener("touchend", () => drawing = false);
+function paintName() {
+  blank();
+  const name = document.getElementById("typed").value.trim();
+  if (!name) { inked = false; refresh(); return; }
+  inked = true;
+  ctx.fillStyle = "#0f172a";
+  ctx.textBaseline = "middle";
+  let size = 64;
+  ctx.font = size + "px 'Great Vibes', cursive";
+  while (size > 28 && ctx.measureText(name).width > pad.width - 40) {
+    size -= 2;
+    ctx.font = size + "px 'Great Vibes', cursive";
+  }
+  ctx.fillText(name, 20, pad.height / 2);
+  refresh();
+}
+function setMode(next) {
+  mode = next;
+  document.getElementById("modeDraw").className = next === "draw" ? "on" : "";
+  document.getElementById("modeType").className = next === "type" ? "on" : "";
+  document.getElementById("nameWrap").style.display = next === "type" ? "block" : "none";
+  if (next === "type") paintName();
+  else { blank(); inked = false; refresh(); }
+}
+document.getElementById("modeDraw").onclick = () => setMode("draw");
+document.getElementById("modeType").onclick = () => setMode("type");
+document.getElementById("typed").addEventListener("input", paintName);
+document.querySelectorAll("#kindWrap input").forEach((el) => {
+  el.addEventListener("change", () => {
+    document.querySelectorAll("#kindWrap label").forEach((lab) => {
+      lab.className = lab.querySelector("input").checked ? "on" : "";
+    });
+  });
+});
+legalBox.addEventListener("scroll", checkScroll, { passive: true });
+window.addEventListener("resize", checkScroll);
+agreeBtn.onclick = () => {
+  if (!scrolledEnd || agreeBtn.disabled) return;
+  agreed = true;
+  agreedAt = new Date().toLocaleString();
+  agreeBtn.disabled = true;
+  agreeBtn.className = "agree done";
+  agreeBtn.textContent = "Agreed";
+  legalWrap.classList.add("read", "locked");
+  document.getElementById("scrollHint").textContent = "You agreed to the Service Call Authorization.";
+  const stamp = document.getElementById("agreedStamp");
+  stamp.classList.add("on");
+  stamp.textContent = "✓ Agreed " + agreedAt;
+  document.getElementById("signCard").classList.remove("hidden");
+  document.getElementById("afterAgree").classList.remove("hidden");
+  refresh();
+};
+send.onclick = () => {
+  if (!agreed) return;
+  const kind = document.querySelector("input[name=kind]:checked").value;
+  const first = kind === "emergency" ? "$315 same-day emergency" : "$240 standard";
+  const wantMail = document.getElementById("emailCopy").checked;
+  const email = document.getElementById("email").value.trim();
+  document.getElementById("form").classList.add("hidden");
+  document.getElementById("done").classList.remove("hidden");
+  document.getElementById("customerSig").src = pad.toDataURL("image/png");
+  document.getElementById("doneFacts").textContent = [
+    document.getElementById("owner").value.trim(),
+    document.getElementById("addr").value.trim(),
+    first,
+    "extra hour $200",
+    "materials at cost"
+  ].join(" · ");
+  document.getElementById("copyMark").textContent = wantMail ? "✓ Email me a copy" : "";
+  document.getElementById("agreeMark").textContent = "✓ Agreed to the authorization " + agreedAt;
+  document.getElementById("mailNote").textContent = wantMail
+    ? ("A copy was requested for " + email + ". Nothing was charged.")
+    : "No copy requested. Nothing was charged.";
+};
+checkScroll();
+refresh();
+</script>
+</body>
+</html>
