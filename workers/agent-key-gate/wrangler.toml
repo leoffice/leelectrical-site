@@ -1,0 +1,13 @@
+name = "le-agent-key-gate"
+main = "src/index.mjs"
+compatibility_date = "2026-10-01"
+account_id = "10814e112c804139472eef626faf73e5"
+workers_dev = false
+
+[[routes]]
+pattern = "leelectrical.us/.netlify/functions/*"
+zone_name = "leelectrical.us"
+
+[[routes]]
+pattern = "www.leelectrical.us/.netlify/functions/*"
+zone_name = "leelectrical.us"

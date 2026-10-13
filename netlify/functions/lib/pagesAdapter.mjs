@@ -1,4 +1,5 @@
 import { bindStorageEnv } from "./storage/index.mjs";
+import { agentKeyDenyResponse, readPresentedAgentKey } from "./agentKeyGate.mjs";
 
 /**
  * Cloudflare Pages secrets/bindings land on `context.env`. Ported Netlify
@@ -26,6 +27,11 @@ export function toPagesFunction(handler) {
   return async function onRequest(context) {
     bindStorageEnv(context.env);
     bindProcessEnv(context.env);
+    const denied = agentKeyDenyResponse(
+      readPresentedAgentKey(context.request?.headers),
+      process.env.LE_FLEET_AGENT_SECRET || process.env.FLEET_AGENT_SECRET || ""
+    );
+    if (denied) return denied;
     return handler(context.request, context.env, context);
   };
 }
