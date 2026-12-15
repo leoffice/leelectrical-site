@@ -86,6 +86,7 @@ export async function sendPaymentConfirmEmail({
   payDate,
   viewLink: viewLinkIn,
   isDeposit,
+  method,
 }) {
   const idk = ref
     ? `pay-confirm:${invoiceNo}:${ref}`
@@ -156,6 +157,9 @@ export async function sendPaymentConfirmEmail({
     isDeposit,
     invoiceProgressPct: job?.invoiceProgressPct,
     lineQtys,
+    invoiceTotal: job?.amount,
+    payments: Array.isArray(job?.payments) ? job.payments : [],
+    method: method || "",
   });
 
   const meta = {
@@ -275,6 +279,7 @@ export default async (req) => {
     ref,
     payDate: body.payDate || body.date || "",
     isDeposit: body.isDeposit,
+    method: body.method || "",
   });
   return json(result, result.ok ? 200 : 502);
 };

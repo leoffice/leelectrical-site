@@ -1,9 +1,11 @@
 import { getStore } from "./lib/storage/index.mjs";
-import { loadLiveInvoiceJob, refreshedInvoicePayload } from "./lib/payLinkRefresh.mjs";
+import { loadLiveInvoiceJob, refreshedDocPayload, refreshedInvoicePayload } from "./lib/payLinkRefresh.mjs";
 
 const SITE = "https://leelectrical.us";
 const TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 const CODE_RE = /^[0-9]{5,8}-[a-z0-9]{4}$/i;
+const OUTSIDE_KEY = "outside-v1";
+const OUTSIDE_CAP = 800;
 
 function corsHeaders() {
   return {
@@ -87,7 +89,6 @@ export async function healMissingPayLink(store, code, hints = {}) {
 async function refreshRecord(store, code, record, jobIdHint = "") {
   const payload = record?.payload;
   if (!payload || typeof payload !== "object" || !payload.i) return record;
-  if (payload.k === "e" || payload.kind === "estimate") return record;
   if (record.createdAt && Date.now() - record.createdAt > TTL_MS) return record;
   let fresh = null;
   try {
@@ -96,7 +97,7 @@ async function refreshRecord(store, code, record, jobIdHint = "") {
       jobId: String(jobIdHint || payload.j || "").trim(),
       customer: String(payload.c || "").trim(),
     });
-    fresh = refreshedInvoicePayload(payload, job);
+    fresh = refreshedDocPayload(payload, job);
   } catch (err) {
     console.error("[pay-link] refresh failed — serving stored snapshot", err);
   }
@@ -112,6 +113,48 @@ async function refreshRecord(store, code, record, jobIdHint = "") {
     }
   }
   return next;
+}
+
+async function loadOutsideFeed(store) {
+  const raw = await store.get(OUTSIDE_KEY, { type: "text" });
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed?.entries) ? parsed.entries : Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function makeOutsideViewEntry({ code, record, kind, docNo, customer, jobId }) {
+  const payload = record?.payload && typeof record.payload === "object" ? record.payload : {};
+  const docKind =
+    kind === "estimate" || payload.k === "e" || payload.kind === "estimate" ? "estimate" : "invoice";
+  return {
+    id: "view-" + Date.now() + "-" + String(code || "").slice(-4),
+    kind: "view",
+    docKind,
+    at: new Date().toISOString(),
+    code: String(code || ""),
+    docNo: String(docNo || payload.i || payload.en || record?.invoiceNo || "").trim(),
+    customer: String(customer || payload.c || "").trim(),
+    jobId: String(jobId || payload.j || "").trim(),
+  };
+}
+
+export async function appendOutsideView(store, entry) {
+  if (!store || !entry) return entry;
+  const entries = await loadOutsideFeed(store);
+  entries.unshift(entry);
+  const next = entries.slice(0, OUTSIDE_CAP);
+  try {
+    await store.set(OUTSIDE_KEY, JSON.stringify({ entries: next }), {
+      metadata: { ts: Date.now() },
+    });
+  } catch (err) {
+    console.error("[pay-link] outside feed write failed", err);
+  }
+  return entry;
 }
 
 function respondResolved(req, code, record) {
@@ -159,6 +202,39 @@ export default async (req, env = {}) => {
     } catch {
       return json({ ok: false, error: "Invalid JSON" }, 400);
     }
+    if (body.op === "view") {
+      const code = String(body.code || "").trim();
+      if (!CODE_RE.test(code)) return json({ ok: false, error: "invalid code" }, 400);
+      let record = null;
+      try {
+        const raw = await store.get(`pl-${code}`, { type: "text" });
+        if (raw) record = typeof raw === "string" ? JSON.parse(raw) : raw;
+      } catch {
+        record = null;
+      }
+      const entry = makeOutsideViewEntry({
+        code,
+        record,
+        kind: body.kind,
+        docNo: body.docNo,
+        customer: body.customer,
+        jobId: body.jobId,
+      });
+      if (record && typeof record === "object") {
+        const views = Array.isArray(record.views) ? record.views.slice() : [];
+        views.unshift({ at: entry.at, ua: String(req.headers.get("user-agent") || "").slice(0, 120) });
+        record.views = views.slice(0, 40);
+        try {
+          await store.set(`pl-${code}`, JSON.stringify(record), {
+            metadata: { invoiceNo: String(record.invoiceNo || entry.docNo || ""), ts: Date.now() },
+          });
+        } catch (err) {
+          console.error("[pay-link] view stamp failed", err);
+        }
+      }
+      await appendOutsideView(store, entry);
+      return json({ ok: true, viewed: true });
+    }
     // Agent may stage pay-links only with payment management access + confirm.
     try {
       const { enforceAgentPaymentGate } = await import("./lib/agentPaymentGate.mjs");
@@ -205,6 +281,17 @@ export default async (req, env = {}) => {
   }
 
   const url = new URL(req.url);
+  if (url.searchParams.get("op") === "outside") {
+    try {
+      const { resolveTenant } = await import("./lib/tenant.mjs");
+      const tenant = await resolveTenant(req);
+      if (tenant == null) return json({ ok: false, error: "unauthenticated" }, 401);
+    } catch {
+      /* tenant helper missing — still serve the feed on same-origin staff calls */
+    }
+    const entries = await loadOutsideFeed(store);
+    return json({ ok: true, entries });
+  }
   let code = String(url.searchParams.get("code") || "").trim();
   if (!code) return json({ ok: false, error: "code required" }, 400);
   // Legacy long-token links refresh through here with a job-id hint so

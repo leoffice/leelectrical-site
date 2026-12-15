@@ -68,6 +68,31 @@ describe("invoice email layout guard", () => {
     process.env = env;
   });
 
+  it("sends a pay-link invoice email when no PDF is attached", async () => {
+    const r = await sendDocEmail({
+      job: makeJob("260721"),
+      kind: "invoice",
+      to: "customer@example.com",
+      includePaymentLink: true,
+    });
+    expect(r.reason).not.toBe("pdf_required");
+    expect(r.dryRun).toBe(true);
+    expect(r.html).toContain("260721 DETAILS");
+    expect(r.html).toContain("Ways to pay");
+    expect(r.viewLink || r.html).toBeTruthy();
+  });
+
+  it("rejects a PDF attachment that is not a PDF", async () => {
+    const r = await sendDocEmail({
+      job: makeJob("260721"),
+      kind: "invoice",
+      to: "customer@example.com",
+      pdfB64: Buffer.from("not-a-pdf").toString("base64"),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("bad_client_pdf");
+  });
+
   it.each([["251812"], ["LE-2716"]])(
     "invoice #%s renders the approved branded layout",
     async (no) => {

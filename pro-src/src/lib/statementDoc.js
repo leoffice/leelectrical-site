@@ -398,6 +398,12 @@ export function buildStatementModel({
     s(jobs[0]?.billingAddress) ||
     s(jobs[0]?.address) ||
     "";
+  const svcFromRows = rows.find((r) => s(r.address) && r.address !== "No service address");
+  const serviceAddress =
+    s(svcFromRows?.address) ||
+    s(jobs[0]?.serviceAddress) ||
+    s(jobs[0]?.address) ||
+    "";
   const email = s(customerEmail) || s(jobs[0]?.email) || "";
 
   const firstPaymentDate =
@@ -417,6 +423,7 @@ export function buildStatementModel({
     customerName: name,
     customerEmail: email,
     billingAddress: bill,
+    serviceAddress,
     allItems,
     /** Invoice-level rows (selection source). */
     invoiceRows: rows,

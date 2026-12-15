@@ -13,7 +13,7 @@ import {
 } from "./lib/tenantNav.js";
 import { activeTenantConfig, tenantChrome } from "./lib/tenantBranding.js";
 import { isInternal } from "./lib/tenantConfig.js";
-import Jobs from "./views/Jobs.jsx";
+import SmoothBoard from "./views/SmoothBoard.jsx";
 import JobDetail from "./views/JobDetail.jsx";
 import CustomerView from "./views/CustomerView.jsx";
 import Today from "./views/Today.jsx";
@@ -30,6 +30,7 @@ const Archive = React.lazy(() => import("./views/Archive.jsx"));
 const Permits = React.lazy(() => import("./views/Permits.jsx"));
 const TransactionHistory = React.lazy(() => import("./views/TransactionHistory.jsx"));
 const OfficeReport = React.lazy(() => import("./views/OfficeReport.jsx"));
+const Office = React.lazy(() => import("./views/Office.jsx"));
 
 // Internal-only views (Dev, and Build = /progress) are lazy so they are
 // code-split out of the main chunk. A non-internal tenant never registers
@@ -69,6 +70,7 @@ import LiveEditBar from "./components/LiveEditBar.jsx";
 import DevModeOverlay from "./components/DevModeOverlay.jsx";
 import InstallAppBanner from "./components/InstallAppBanner.jsx";
 import AppBackHandler from "./components/AppBackHandler.jsx";
+import PerfHud from "./components/PerfHud.jsx";
 import { docConfirmMessage } from "./lib/docConfirm.js";
 import NewJobFlow from "./components/NewJobFlow.jsx";
 import Sheet, { Opt } from "./components/Sheet.jsx";
@@ -77,6 +79,7 @@ import { logOff } from "./lib/lock.js";
 import { useAppSettings } from "./lib/appSettings.js";
 import { isAssistantEntitledLocally } from "./lib/assistantLicenseClient.js";
 import { anySheetOpen, subscribeSheets } from "./lib/sheetRegistry.js";
+import { holdPromptScansForMs } from "./lib/promptScanner.js";
 
 
 /**
@@ -93,12 +96,13 @@ function NotFound() {
  * allow-list are never turned into a <Route>, so they 404 by URL.
  */
 const ROUTE_ELEMENTS = {
-  "/": <Jobs />,
+  "/": <SmoothBoard />,
   "/job/:id": <JobDetail />,
   "/customer/:key": <CustomerView />,
   "/today": <Today />,
   "/reminders": <Reminders />,
   "/history": <TransactionHistory />,
+  "/office": <Office />,
   "/office-report": <OfficeReport />,
   "/time": <Time />,
   "/projects": <Projects />,
@@ -408,16 +412,22 @@ export default function App() {
     effectiveJob: (id) => jobs.find((j) => String(j.id) === String(id)) || null,
     jobs,
   });
-  const openNewJob = () => setNewJob({ step: "choose", context: fabContext });
+  const openNewJob = () => {
+    holdPromptScansForMs(25_000);
+    setNewJob({ step: "choose", context: fabContext });
+  };
 
   return (
     <LiveEditProvider>
     <AppBackHandler />
+    {/* Tech monitor above LE logo — tap/input → paint ms (Levi 2026-09-09). */}
+    <PerfHud />
     <div className="min-h-screen lg:flex">
       {/* Desktop sidebar — fixed so it never scrolls away */}
       <aside
-        className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col border-r border-slate-200 bg-white p-4 gap-1 overflow-y-auto lg-scroll-hidden"
+        className="hidden lg:fixed lg:bottom-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col border-r border-slate-200 bg-white p-4 gap-1 overflow-y-auto lg-scroll-hidden"
         data-testid="sidebar"
+        style={{ top: "var(--perf-hud-h, 28px)" }}
       >
         <div className="flex flex-col items-center px-2 py-4 mb-2">
           <img
@@ -529,7 +539,7 @@ export default function App() {
               data-testid="jobs-keepalive"
               aria-hidden={!isJobsRoute}
             >
-              <Jobs listActive={isJobsRoute} />
+              <SmoothBoard listActive={isJobsRoute} />
             </div>
           ) : null}
           {showTodayKeepAlive && routePaths.includes("/today") ? (

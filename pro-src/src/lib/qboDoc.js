@@ -114,7 +114,7 @@ export function buildDocCommandPayload(job, { kind, lines, serviceAddress, apart
     apartment: apartment || job.apartment || "",
     shipAddr: shipAddrPayload(serviceAddress || effectiveServiceAddress(job), apartment || job.apartment),
     lines: (lines || []).map((ln) => ({
-      itemName: ln.itemName || "",
+      itemName: String(ln.itemName || ln.item || "").trim() || "General electrical work",
       itemId: ln.itemId || "",
       description: ln.description || "",
       qty: parseAmount(ln.qty) || 1,
@@ -151,7 +151,7 @@ export function buildDocCommandPayload(job, { kind, lines, serviceAddress, apart
   return base;
 }
 
-export function docIdempotencyKey(kind, jobId, lines, mode) {
+export function docIdempotencyKey(kind, jobId, lines, mode, extras) {
   const sig = (lines || [])
     .map((ln) => [ln.itemName, ln.qty, ln.unitPrice].join(":"))
     .join("|")
@@ -164,5 +164,14 @@ export function docIdempotencyKey(kind, jobId, lines, mode) {
       : kind === "estimate"
       ? "create_estimate:"
       : "create_invoice:";
-  return prefix + jobId + ":" + sig;
+  // Discount / face total must be in the key. Same lines + a new $ off used to
+  // dedupe update_invoice (Levi inv #201762 remaining $1,620 applied twice,
+  // QBO never got the discount, next pull wiped the overlay).
+  let tail = "";
+  if (extras && typeof extras === "object") {
+    const disc = extras.discount != null && extras.discount !== "" ? String(extras.discount) : "";
+    const amt = extras.amount != null && extras.amount !== "" ? String(extras.amount) : "";
+    if (disc || amt) tail = `:d${disc}:a${amt}`;
+  }
+  return prefix + jobId + ":" + sig + tail;
 }

@@ -74,7 +74,13 @@ describe("pdfOpen", () => {
     expect(pdfInlinePreviewSupported()).toBe(false);
   });
 
-  it("openPdfForNativeView opens tab + named download (iPhone/Android-safe)", () => {
+  it("openPdfForNativeView opens tab + named download on iPhone", () => {
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+    });
     URL.createObjectURL = vi.fn(() => "blob:native-pdf");
     URL.revokeObjectURL = vi.fn();
     const click = stubPdfOpen();
@@ -82,6 +88,21 @@ describe("pdfOpen", () => {
     expect(openPdfForNativeView({ blob, filename: "Invoice-251825.pdf" })).toBe("download");
     // tab open + download anchor
     expect(click.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("openPdfForNativeView on Windows Chrome opens a tab and does not download", () => {
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      platform: "Win32",
+      maxTouchPoints: 0,
+    });
+    URL.createObjectURL = vi.fn(() => "blob:native-pdf");
+    URL.revokeObjectURL = vi.fn();
+    const click = stubPdfOpen();
+    const blob = new Blob(["%PDF-1.4"], { type: "application/pdf" });
+    expect(openPdfForNativeView({ blob, filename: "Estimate-201988.pdf" })).toBe("tab");
+    expect(click).toHaveBeenCalledTimes(1);
   });
 
   it("sharePdfBlob uses navigator.share with a File when canShare allows files", async () => {

@@ -11,6 +11,7 @@ export function viewLabel(pathname) {
   const seg = pathname.replace(/^\//, "").split("/")[0] || "";
   const map = {
     today: "Calendar",
+    office: "Office",
     calls: "Calls",
     time: "Time",
     projects: "Requisition",

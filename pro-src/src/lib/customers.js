@@ -455,13 +455,38 @@ export function isVoidCustomerJob(job) {
   );
 }
 
-/** Loose name match — "izzy" matches "izzy ben shimon" (old customer URLs). */
+/**
+ * Exact customer-name match only.
+ * A one-word first name is not a match for a longer name (Levi 2026-10-13:
+ * "Chaim" is not "Chaim Wiener"). Linking two different customers still
+ * requires ≥3 identity points — see isStrongCustomerMatch.
+ */
 export function customerNameMatches(job, nameKey) {
   const n = normalizeCustomer(job?.customer);
   const key = normalizeCustomer(nameKey);
-  if (!n || !key) return false;
-  if (n === key) return true;
-  return n.startsWith(key + " ") || key.startsWith(n + " ");
+  return !!n && !!key && n === key;
+}
+
+/** One-word person names are not a customer identity. */
+export function personNameIsIdentity(name) {
+  const n = normalizeCustomer(name);
+  return !!n && n.split(" ").length >= 2;
+}
+
+/** Exact name match. Pass person:true to ignore a one-word person name. */
+export function customerCardNameMatch(candidateName, keyName, opts = {}) {
+  const n = normalizeCustomer(candidateName);
+  const key = normalizeCustomer(keyName);
+  if (!n || !key || n !== key) return false;
+  if (opts.person && !personNameIsIdentity(n)) return false;
+  return true;
+}
+
+function rememberIdentityName(set, raw, person) {
+  const n = normalizeCustomer(raw);
+  if (!n) return;
+  if (person && !personNameIsIdentity(n)) return;
+  set.add(n);
 }
 
 /** Grouping key: explicit clientGroup first, then the normalized customer
@@ -541,36 +566,34 @@ export function jobsForCustomerKey(jobs, key, hints, qboIndex) {
   // "c:<name>" key also collects jobs sitting under that group.
   if (key.startsWith("g:")) {
     const grp = key.slice(2);
-    const names = new Set();
-    for (const j of active) if (j.clientGroup === grp) names.add(normalizeCustomer(j.customer));
+    const grouped = active.filter((j) => j.clientGroup === grp);
     return active.filter(
       (j) =>
         j.clientGroup === grp ||
-        (!j.clientGroup && [...names].some((n) => customerNameMatches({ customer: n }, j.customer)))
+        (!j.clientGroup &&
+          !String(j.qboCustomerId || "").trim() &&
+          groupsStrongMatch([j], grouped))
     );
   }
   if (key.startsWith("q:")) {
     const qid = key.slice(2);
     // Jobs already stamped with this QuickBooks customer id.
     const byId = active.filter((j) => String(j.qboCustomerId || "").trim() === qid);
-    // Also fold name-matched local jobs that never got qboCustomerId stamped
-    // (estimate generator / calendar shells). Otherwise the customer card
-    // (route q:10) hides a just-created estimate that only has a display name
-    // — Levi 2026-08-13 Perfect Management / 679 Knickerbocker #201974.
+    // An existing card takes another job only at 3 identity points.
+    // A route opened before any job carries this QuickBooks id still
+    // falls back to an exact name (import). A one-word name is not enough.
     const names = new Set();
     for (const j of byId) {
-      for (const f of [j.customer, j.businessName, j.personName]) {
-        const n = normalizeCustomer(f);
-        if (n) names.add(n);
-      }
+      rememberIdentityName(names, j.customer, false);
+      rememberIdentityName(names, j.businessName, false);
+      rememberIdentityName(names, j.personName, true);
     }
     const h = hints || {};
-    for (const f of [h.name, h.businessName, h.personName]) {
-      const n = normalizeCustomer(f);
-      if (n) names.add(n);
-    }
-    const nameHits =
-      names.size === 0
+    rememberIdentityName(names, h.name, false);
+    rememberIdentityName(names, h.businessName, false);
+    rememberIdentityName(names, h.personName, true);
+    const nameHits = !byId.length
+      ? names.size === 0
         ? []
         : active.filter((j) => {
             if (!j || j.clientGroup) return false;
@@ -580,10 +603,18 @@ export function jobsForCustomerKey(jobs, key, hints, qboIndex) {
             return [...names].some(
               (nm) =>
                 customerNameMatches(j, nm) ||
-                customerNameMatches({ customer: j.personName }, nm) ||
-                customerNameMatches({ customer: j.businessName }, nm)
+                customerCardNameMatch(j.businessName, nm) ||
+                customerCardNameMatch(j.personName, nm, { person: true })
             );
-          });
+          })
+      : active.filter((j) => {
+          if (!j || j.clientGroup) return false;
+          if (String(j.qboCustomerId || "").trim()) return false;
+          // A customer card that already has jobs accepts another job only
+          // at 3 identity points. The name, including a one-word person
+          // name, is not enough.
+          return groupsStrongMatch([j], byId);
+        });
     if (!byId.length && !nameHits.length) return [];
     const seen = new Set();
     const out = [];
@@ -596,18 +627,22 @@ export function jobsForCustomerKey(jobs, key, hints, qboIndex) {
   }
   if (key.startsWith("c:")) {
     const name = key.slice(2);
-    // A job with this name may have been folded into a clientGroup — find it.
-    const grp = active.find((j) => j.clientGroup && customerNameMatches(j, name));
-    if (grp) return jobsForCustomerKey(active, "g:" + grp.clientGroup);
-    const byQbo = active.filter(
+    const standalone = active.filter(
       (j) =>
         !j.clientGroup &&
-        (customerNameMatches(j, name) ||
-          customerNameMatches({ customer: j.personName }, name) ||
-          customerNameMatches({ customer: j.businessName }, name))
+        !String(j.qboCustomerId || "").trim() &&
+        customerNameMatches(j, name)
     );
-    if (byQbo.length) return byQbo;
-    return active.filter((j) => !j.clientGroup && customerNameMatches(j, name));
+    const grouped = active.find((j) => j.clientGroup && customerNameMatches(j, name));
+    if (standalone.length && grouped) {
+      const grpJobs = active.filter((j) => j.clientGroup === grouped.clientGroup);
+      const looseOwn = standalone.filter((j) => !groupsStrongMatch([j], grpJobs));
+      // Name-only stays on its own card. Three points follow the existing group.
+      if (looseOwn.length) return looseOwn;
+      return jobsForCustomerKey(active, "g:" + grouped.clientGroup);
+    }
+    if (!standalone.length && grouped) return jobsForCustomerKey(active, "g:" + grouped.clientGroup);
+    return standalone;
   }
   if (key.startsWith("j:")) {
     const id = key.slice(2);
@@ -782,9 +817,89 @@ export function isStrongCustomerMatch(a, b, min = 3, opts = {}) {
   return true;
 }
 
+/**
+ * Profile for the card rule. Person name is not a customer identity
+ * (Levi 2026-10-13: a one-word "Chaim" is not "Chaim Wiener").
+ */
+export function matchProfileFromJobs(jobs) {
+  const p = customerProfileFromJobs(jobs);
+  const name = String(p.businessName || "").trim();
+  const clean = !name || normalizeCustomer(name) === "(no name)" ? "" : name;
+  return {
+    name: clean,
+    businessName: clean,
+    customer: clean,
+    phone: p.phone,
+    email: p.email,
+    billingAddress: p.billingAddress,
+    serviceAddresses: p.serviceAddresses,
+  };
+}
+
+/** True when two job lists clear the 3-of-5 guide (service required when both have one). */
+export function groupsStrongMatch(aJobs, bJobs, min = 3) {
+  if (!aJobs?.length || !bJobs?.length) return false;
+  return isStrongCustomerMatch(matchProfileFromJobs(aJobs), matchProfileFromJobs(bJobs), min);
+}
+
+/**
+ * Fold an unlinked name card onto an existing customer only when exactly one
+ * card clears 3 identity points. A shared first name is not enough.
+ * Mutates map (clientKey → jobs). Explicit clientGroup / QuickBooks id stay put.
+ */
+export function foldStrongCustomerGroups(map) {
+  const cards = [];
+  for (const [k, list] of map) {
+    if (k.startsWith("g:") || k.startsWith("q:")) cards.push({ key: k, jobs: list });
+  }
+  const index = new Map();
+  const add = (token, key) => {
+    if (!token) return;
+    if (!index.has(token)) index.set(token, new Set());
+    index.get(token).add(key);
+  };
+  const cardByKey = new Map();
+  for (const c of cards) {
+    cardByKey.set(c.key, c);
+    const p = matchProfileFromJobs(c.jobs);
+    add("n:" + normalizeCustomer(p.name), c.key);
+    add("p:" + normalizePhone(p.phone), c.key);
+    add("e:" + normalizeEmail(p.email), c.key);
+    add("b:" + normalizeBillingAddress(p.billingAddress), c.key);
+    for (const addr of p.serviceAddresses || []) add("s:" + normalizeServiceAddress(addr), c.key);
+  }
+  for (const [k, list] of [...map]) {
+    if (!k.startsWith("c:")) continue;
+    const p = matchProfileFromJobs(list);
+    const cand = new Set();
+    const consider = (token) => {
+      const hits = token && index.get(token);
+      if (!hits) return;
+      for (const key of hits) cand.add(key);
+    };
+    consider("n:" + normalizeCustomer(p.name));
+    consider("p:" + normalizePhone(p.phone));
+    consider("e:" + normalizeEmail(p.email));
+    consider("b:" + normalizeBillingAddress(p.billingAddress));
+    for (const addr of p.serviceAddresses || []) consider("s:" + normalizeServiceAddress(addr));
+    const strong = [];
+    for (const key of cand) {
+      if (!cardByKey.has(key) || !map.has(key)) continue;
+      if (groupsStrongMatch(list, map.get(key))) strong.push(key);
+    }
+    if (strong.length !== 1) continue;
+    const target = strong[0];
+    map.set(target, map.get(target).concat(list));
+    map.delete(k);
+  }
+  return map;
+}
+
 /** Near-identical customer names: case-insensitive Levenshtein <= 2 on
- *  strings longer than 4 chars, or one contains the other with a
- *  >= 5-char overlap. Identical names are NOT a "pair" (same key already). */
+ *  strings longer than 4 chars, or one multi-word name contains the other
+ *  with a >= 5-char overlap. A one-word name is not a match
+ *  (Levi 2026-10-13: "Chaim" is not "Chaim Wiener").
+ *  Identical names are NOT a "pair" (same key already). */
 export function namesNearDuplicate(a, b) {
   const x = normalizeCustomer(a);
   const y = normalizeCustomer(b);
@@ -792,6 +907,7 @@ export function namesNearDuplicate(a, b) {
   if (x.length > 4 && y.length > 4 && levenshtein(x, y) <= 2) return true;
   const short = x.length <= y.length ? x : y;
   const long = x.length <= y.length ? y : x;
+  if (short.split(" ").length < 2) return false;
   return short.length >= 5 && long.includes(short);
 }
 

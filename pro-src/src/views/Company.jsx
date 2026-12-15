@@ -1,9 +1,9 @@
 // Company dashboard — business KPIs from QuickBooks-synced jobs + Google Calendar.
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useStore } from "../state/store.jsx";
 import DashboardWidget, { DeltaBadge, DetailTable } from "../components/DashboardWidget.jsx";
 import CompanyLinkedTable from "../components/CompanyLinkedTable.jsx";
-import Toggle from "../components/Toggle.jsx";
+import { isModuleEnabled } from "../lib/tenantConfig.js";
 import { ago } from "../lib/format.js";
 import { CO, Donut, Funnel, Gauge, HBar, HBarRow, StackBar, Trend, VBars } from "../lib/dashboard/charts.jsx";
 import { buildCompanyMetrics, fmtMoney, fmtMoneyK } from "../lib/companyMetrics.js";
@@ -11,15 +11,9 @@ import { COMPANY_SECTIONS, sectionsForTenant, widgetsForSection } from "../lib/c
 import { requisitionPortfolio } from "../lib/requisitionHelpers.js";
 import { normalizeProjects } from "../lib/requisitionData.js";
 import api from "../data/adapter.js";
-import {
-  clearCompanyLogo,
-  readLogoFileAsDataUrl,
-  setCompanyLogoDataUrl,
-  setSpeechToTextEnabled,
-  useAppSettings,
-} from "../lib/appSettings.js";
+import { useAppSettings } from "../lib/appSettings.js";
 import { useTenantConfig } from "../state/tenant.jsx";
-import { applyCompanyLogoToActiveConfig, tenantChrome } from "../lib/tenantBranding.js";
+import { tenantChrome } from "../lib/tenantBranding.js";
 
 function odPill(od) {
   if (!od) return '<span class="inline-block text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">current</span>';
@@ -77,7 +71,7 @@ function buildWidgets(data) {
             align={["", "", "", "r"]}
             rows={w.estimates.rows.map((e) => [e.cust, e.n, e.scope, fmtMoney(e.amt)])}
             total={["Total quoted", fmtMoney(w.estimates.amt)]}
-            foot="Source: QuickBooks estimates (job sync)."
+            foot="From estimates saved in this app."
           />
         }
       />
@@ -101,7 +95,7 @@ function buildWidgets(data) {
             align={["", "", "", "r"]}
             rows={w.invoices.rows.map((e) => [e.cust, e.n, e.from, fmtMoney(e.amt)])}
             total={["Total invoiced", fmtMoney(w.invoices.amt)]}
-            foot="Source: QuickBooks invoices (job sync)."
+            foot="From invoices saved in this app."
           />
         }
       />
@@ -122,7 +116,7 @@ function buildWidgets(data) {
             title="Appointments booked this week"
             cols={["Type", "Customer", "Scheduled for", "Booked"]}
             rows={w.appointments.rows.map((e) => [e.type, e.cust, e.when, e.booked])}
-            foot="Source: Google Calendar sync."
+            foot="From appointments on your calendar."
           />
         }
       />
@@ -146,7 +140,7 @@ function buildWidgets(data) {
             align={["", "", "", "r"]}
             rows={w.collected.rows.map((e) => [e.cust, e.inv, e.method, fmtMoney(e.amt)])}
             total={["Total collected", fmtMoney(w.collected.total)]}
-            foot="Source: QuickBooks payments recorded on jobs."
+            foot="From payments recorded in this app."
           />
         }
       />
@@ -647,109 +641,13 @@ function buildWidgets(data) {
   return builders;
 }
 
-function CompanyInfoSettings({ showToast }) {
-  const settings = useAppSettings();
-  const logoInputRef = useRef(null);
-  const [logoBusy, setLogoBusy] = useState(false);
-
-  const onLogoPick = async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    setLogoBusy(true);
-    try {
-      const dataUrl = await readLogoFileAsDataUrl(file);
-      setCompanyLogoDataUrl(dataUrl);
-      applyCompanyLogoToActiveConfig(dataUrl);
-      showToast?.("Company logo updated — used on invoices right away");
-    } catch {
-      showToast?.("Couldn’t read that image — try another file");
-    } finally {
-      setLogoBusy(false);
-    }
-  };
-
-  return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm space-y-3" data-testid="company-info-settings">
-      <div>
-        <h2 className="text-sm font-extrabold text-slate-900 m-0">Company info</h2>
-        <p className="text-xs text-slate-500 mt-0.5">Logo and app settings for this device</p>
-      </div>
-
-      <div className="flex items-start gap-3" data-testid="company-logo-row">
-        <div className="w-16 h-16 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-          <img
-            src={settings.logoSrc}
-            alt="Company logo"
-            className="max-w-full max-h-full object-contain"
-            data-testid="company-logo-preview"
-          />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-slate-800">Company logo</div>
-          <div className="text-xs text-slate-500 mt-0.5">
-            {settings.logoCustom ? "Custom file on this device" : "Default logo file"}
-          </div>
-          <div className="flex flex-wrap gap-2 mt-2">
-            <label className="btn !py-1.5 !px-2.5 text-[11px] bg-slate-100 text-slate-800 cursor-pointer">
-              {logoBusy ? "Loading…" : "Change logo"}
-              <input
-                ref={logoInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={onLogoPick}
-                disabled={logoBusy}
-                data-testid="company-logo-file"
-              />
-            </label>
-            {settings.logoCustom ? (
-              <button
-                type="button"
-                className="btn-ghost !py-1.5 !px-2.5 text-[11px]"
-                onClick={() => {
-                  clearCompanyLogo();
-                  applyCompanyLogoToActiveConfig("");
-                  showToast?.("Restored default logo");
-                }}
-                data-testid="company-logo-reset"
-              >
-                Use default
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div
-        className="flex items-center gap-3 pt-2 border-t border-slate-100"
-        data-testid="speech-to-text-setting"
-      >
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-slate-800">Speech to text</div>
-          <div className="text-xs text-slate-500 mt-0.5">
-            Green voice bubble + chat mic. Turn off to hide them.
-          </div>
-        </div>
-        <Toggle
-          on={settings.speechToText}
-          onChange={(on) => {
-            setSpeechToTextEnabled(on);
-            showToast?.(on ? "Speech to text on" : "Speech to text off");
-          }}
-          label="Speech to text"
-        />
-      </div>
-    </div>
-  );
-}
-
 export default function Company() {
   const { jobs, events, syncedAt, eventsSyncedAt, syncNow, pullCalendarNow, busy, showToast } = useStore();
   const [calBusy, setCalBusy] = useState(false);
   const config = useTenantConfig();
   const product = tenantChrome(config).product;
   const internal = config.internal === true;
+  const qboOn = isModuleEnabled(config, "quickbooks");
   const settings = useAppSettings();
 
   // Requisition progress is the one report sourced outside the jobs/calendar
@@ -830,12 +728,27 @@ export default function Company() {
             {fmtMoneyK(data.ar.openTotal)} open A/R
           </div>
         </div>
+        <a
+          href="https://cursor.com/canvas/store-bde56e17-5735-437d-bcc9-d7d6f8dba9ca/f68380b2-d852-4684-8284-51bfe01bb26b"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block mt-2 text-xs font-extrabold text-blue-700 underline"
+          data-testid="private-page-link"
+        >
+          Private page
+        </a>
         <div className="bg-white border border-slate-200 rounded-[11px] px-3 py-2.5 mt-2 text-xs text-slate-500 shadow-sm space-y-2">
           <div className="flex gap-2 items-start">
             <span className="text-base">🔄</span>
             <span>
-              Live from <b className="text-slate-800">QuickBooks</b> + <b className="text-slate-800">Google Calendar</b>. Tap any card for detail.
-              {/* Raw record counts are a sync diagnostic, not a report. */}
+              {qboOn ? (
+                <>
+                  Live from jobs in this app
+                  {internal ? " (QuickBooks sync)" : ""} and the calendar. Tap any card for detail.
+                </>
+              ) : (
+                <>Numbers from jobs and appointments in this app. Tap any card for detail.</>
+              )}
               {internal ? ` ${data.sources.jobs} jobs · ${data.sources.events} calendar events.` : ""}
             </span>
           </div>
@@ -882,15 +795,6 @@ export default function Company() {
         </div>
       </div>
 
-      {/*
-        Device settings, not a report — kept on this page because it is where
-        the logo lives today, but moved below the reports so the top of Reports
-        is reports. (Its natural home is Settings; moving it there touches a
-        view another session may be in, so it is left for a follow-up.)
-      */}
-      <div className="mt-4">
-        <CompanyInfoSettings showToast={showToast} />
-      </div>
     </div>
   );
 }

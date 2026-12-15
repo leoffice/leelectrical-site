@@ -83,7 +83,7 @@ export default function JobEditSheet({ job, fromCust = "", onClose }) {
     return (
       <DeleteConfirmSheet
         title="Archive this job?"
-        note="Moves to the Archive tab — restore anytime. QuickBooks stays unchanged."
+        note="Moves to Settings → Archive — restore anytime. QuickBooks stays unchanged."
         confirmLabel="Archive"
         onClose={() => setConfirm(null)}
         onConfirm={archive}

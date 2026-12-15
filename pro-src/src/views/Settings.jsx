@@ -1,15 +1,16 @@
-// Settings — collapsible menu: connections, company profile, features, agent access.
+// Settings — collapsible menu: company, products, calendar, payments, features.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "../state/store.jsx";
 import { useTenantConfig } from "../state/tenant.jsx";
-import { MODULES, MODULE_LABELS } from "../lib/tenantConfig.js";
+import { MODULES, MODULE_LABELS, isModuleEnabled, seedTenantConfig } from "../lib/tenantConfig.js";
+import { emptyProductItem, normalizeProductItems } from "../lib/productCatalog.js";
+import { settingsSectionOrder, settingsSectionVisible } from "../lib/settingsMenu.js";
 import {
-  DEFAULT_FEATURES,
-  DEFAULT_PROFILE,
   FEATURE_GROUPS,
   PAYMENT_METHOD_OPTIONS,
   anyQuickbooksDocFeature,
   featureLabel,
+  featuresForTenant,
   mergeFeatures,
   mergeProfile,
   quickbooksDocFeature,
@@ -104,10 +105,16 @@ function StatusPill({ ok, label }) {
 
 /** Top-level Settings menu row — closed by default; expands in place. */
 function MenuSection({ id, title, summary, open, onToggle, children, badge }) {
+  const config = useTenantConfig();
+  const internal = config.internal === true;
+  if (!settingsSectionVisible(id, { internal, modules: config.modules || {} })) return null;
+  const order = settingsSectionOrder(id);
   return (
     <section
       className="bg-white rounded-2xl border border-slate-200 shadow-sm mb-3 overflow-hidden"
       data-testid={`settings-section-${id}`}
+      data-order={order}
+      style={{ order }}
     >
       <button
         type="button"
@@ -202,13 +209,92 @@ function FeatureSubmenu({ id, title, hint, open, onToggle, children }) {
   );
 }
 
+function ProductItemsEditor({ items, onChange }) {
+  const list = Array.isArray(items) ? items : [];
+  const setRow = (i, patch) => {
+    onChange(list.map((row, idx) => (idx === i ? { ...row, ...patch } : row)));
+  };
+  const addRow = () => onChange([...list, emptyProductItem()]);
+  const removeRow = (i) => onChange(list.filter((_, idx) => idx !== i));
+  return (
+    <div data-testid="settings-product-list">
+      <p className="text-xs text-slate-500 font-semibold mb-3">
+        Services and products you bill. They show up when you write an estimate or invoice.
+      </p>
+      {list.length === 0 ? (
+        <p className="text-xs text-slate-500 font-semibold mb-3" data-testid="settings-products-empty">
+          No products yet. Add the items you sell — name and price is enough.
+        </p>
+      ) : null}
+      <div className="space-y-3">
+        {list.map((row, i) => (
+          <div
+            key={row.id || i}
+            className="rounded-xl border border-slate-200 bg-white p-3"
+            data-testid={`settings-product-row-${i}`}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <Fld label="Name">
+                <input
+                  className={inputCls}
+                  value={row.name || ""}
+                  onChange={(e) => setRow(i, { name: e.target.value })}
+                  placeholder="Service or product name"
+                  data-testid={`settings-product-name-${i}`}
+                />
+              </Fld>
+              <Fld label="Price">
+                <input
+                  className={inputCls}
+                  inputMode="decimal"
+                  value={row.rate === 0 || row.rate ? String(row.rate) : ""}
+                  onChange={(e) => setRow(i, { rate: e.target.value })}
+                  placeholder="0.00"
+                  data-testid={`settings-product-rate-${i}`}
+                />
+              </Fld>
+            </div>
+            <Fld label="Description">
+              <input
+                className={inputCls}
+                value={row.description || ""}
+                onChange={(e) => setRow(i, { description: e.target.value })}
+                placeholder="Optional"
+              />
+            </Fld>
+            <button
+              type="button"
+              className="text-xs font-extrabold text-rose-700"
+              onClick={() => removeRow(i)}
+              data-testid={`settings-product-remove-${i}`}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-800"
+        onClick={addRow}
+        data-testid="settings-product-add"
+      >
+        Add product
+      </button>
+    </div>
+  );
+}
+
 export default function Settings() {
   const appSettings = useAppSettings();
   const { showToast, pullCalendarNow, getSettings, saveSettings } = useStore();
   const config = useTenantConfig();
   const internal = config.internal === true;
-  const [profile, setProfile] = useState(() => mergeProfile(DEFAULT_PROFILE));
-  const [features, setFeatures] = useState(() => mergeFeatures(DEFAULT_FEATURES));
+  const permitsOn = isModuleEnabled(config, "permits");
+  const crewOn = isModuleEnabled(config, "crew");
+  const requisitionsOn = isModuleEnabled(config, "requisitions");
+  const [profile, setProfile] = useState(() => mergeProfile(seedTenantConfig().profile));
+  const [features, setFeatures] = useState(() => featuresForTenant({ internal: config.internal === true }));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -231,11 +317,16 @@ export default function Settings() {
   const [asstPaidLabel, setAsstPaidLabel] = useState("");
   const [asstActivateInput, setAsstActivateInput] = useState("");
   const [asstStored, setAsstStored] = useState(() => getStoredAssistantToken());
+  const [appVersionLabel, setAppVersionLabel] = useState("");
 
   // All top-level menus start collapsed.
   const [openMenu, setOpenMenu] = useState({
-    connections: false,
     company: false,
+    products: false,
+    calendar: false,
+    payments: false,
+    documents: false,
+    connections: false,
     estimateGen: false,
     checkPrint: false,
     features: false,
@@ -295,14 +386,21 @@ export default function Settings() {
   const qbEstimatesOn = qbSyncOn && quickbooksDocFeature(features, "estimate");
 
   // Groups after plan/role filtering. A group left with one switch renders as
-  // that switch; one left with none disappears.
+  // that switch; one left with none disappears. Payment methods live under
+  // Payments, not here. Requisitions / time clock hide unless that module is on.
   const featureGroups = useMemo(
     () =>
       FEATURE_GROUPS.map((g) => ({
         ...g,
-        keys: g.keys.filter((key) => internal || key !== "progressDashboard"),
+        keys: g.keys.filter((key) => {
+          if (!internal && key === "progressDashboard") return false;
+          if (!internal && key === "requisitions" && !requisitionsOn) return false;
+          if (!internal && key === "timeTracking" && !crewOn) return false;
+          if (key === "calendar" || key === "reminders") return false;
+          return true;
+        }),
       })).filter((g) => g.keys.length > 0),
-    [internal]
+    [internal, requisitionsOn, crewOn]
   );
 
   const load = useCallback(async () => {
@@ -311,7 +409,7 @@ export default function Settings() {
       if (typeof getSettings === "function") {
         const doc = await getSettings();
         const p = mergeProfile(doc?.profile);
-        const f = mergeFeatures(doc?.features);
+        const f = featuresForTenant({ internal, raw: doc?.features });
         setProfile(p);
         setFeatures(f);
         // Server logo wins when present. Never wipe a device upload just
@@ -344,7 +442,7 @@ export default function Settings() {
       setLoading(false);
       setDirty(false);
     }
-  }, [getSettings, showToast]);
+  }, [getSettings, showToast, internal]);
 
   // One-time probe: is a platform Drive credential configured? Drives the
   // helper text under the Google Drive folder field (which SA email to share
@@ -358,6 +456,25 @@ export default function Settings() {
       .catch(() => {});
     return () => {
       alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const base = import.meta.env.BASE_URL || "/";
+        const swRes = await fetch(`${base}sw.js?cb=${Date.now()}`, { cache: "no-store" });
+        if (!swRes.ok) return;
+        const txt = await swRes.text();
+        const m = txt.match(/const\s+CACHE\s*=\s*["']le-pro-v(\d+)["']/);
+        if (!cancelled && m) setAppVersionLabel(`V${m[1]}`);
+      } catch {
+        /* offline — leave blank */
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -768,8 +885,6 @@ export default function Settings() {
     );
   }
 
-  const connOk =
-    !!health?.calendar?.ok && !!health?.email?.ok && !!health?.cardEntry?.ok;
   const agentStatusLine = formatAccessStatusLine(
     agentState
       ? {
@@ -786,12 +901,12 @@ export default function Settings() {
   );
 
   return (
-    <div className="max-w-2xl mx-auto p-3 sm:p-5 pb-28" data-testid="settings-page">
-      <div className="flex items-start justify-between gap-3 mb-5">
+    <div className="max-w-2xl mx-auto p-3 sm:p-5 pb-28 flex flex-col" data-testid="settings-page">
+      <div className="flex items-start justify-between gap-3 mb-5" style={{ order: -1 }}>
         <div>
           <h1 className="text-xl font-extrabold tracking-tight text-slate-900">Settings</h1>
           <p className="text-xs text-slate-500 font-semibold mt-1">
-            Open a section to manage it. Everything starts collapsed.
+            Company, products, calendar, payments. Open a section to manage it.
           </p>
         </div>
         <button
@@ -813,28 +928,26 @@ export default function Settings() {
       <MenuSection
         id="connections"
         title="Connections"
-        summary="Calendar, email, and card entry health"
+        summary="Email and card entry health"
         open={openMenu.connections}
         onToggle={() => toggleMenu("connections")}
         badge={
           health ? (
-            <StatusPill ok={connOk} label={connOk ? "OK" : "Check"} />
+            <StatusPill
+              ok={!!health?.email?.ok && !!health?.cardEntry?.ok}
+              label={!!health?.email?.ok && !!health?.cardEntry?.ok ? "OK" : "Check"}
+            />
           ) : null
         }
       >
         <p className="text-xs text-slate-500 font-semibold mb-3">
-          Live checks — calendar sync, email send path, and card entry.
+          Live checks — email send path and card entry. Calendar health is under Calendar.
         </p>
         <div className="flex flex-wrap gap-2 mb-3">
-          <StatusPill ok={!!health?.calendar?.ok} label="Calendar" />
           <StatusPill ok={!!health?.email?.ok} label="Email" />
           <StatusPill ok={!!health?.cardEntry?.ok} label="Card entry" />
         </div>
         <ul className="space-y-2 text-sm font-semibold text-slate-700">
-          <li>
-            <span className="text-slate-500 font-bold">Calendar · </span>
-            {health?.calendar?.detail || "—"}
-          </li>
           <li>
             <span className="text-slate-500 font-bold">Email · </span>
             {health?.email?.detail || "—"}
@@ -853,22 +966,14 @@ export default function Settings() {
           >
             {healthBusy ? "Checking…" : "Re-check"}
           </button>
-          <button
-            type="button"
-            onClick={refreshCal}
-            disabled={calBusy}
-            className="rounded-xl bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-700"
-          >
-            {calBusy ? "Refreshing…" : "Refresh calendar now"}
-          </button>
         </div>
         <p className="text-[11px] text-slate-500 font-semibold mt-3">
-          Payment links use the host link builder. Card typing needs the server card key. Email needs
-          the send key on the server.
+          Card typing needs the server card key. Email needs the send key on the server.
         </p>
       </MenuSection>
 
-      {/* ── Estimate Generator pricing ── */}
+      {/* ── Estimate Generator pricing (LE flagship) ── */}
+      {internal ? (
       <MenuSection
         id="estimateGen"
         title="Estimate Generator"
@@ -1018,6 +1123,7 @@ export default function Settings() {
           Save Estimate Generator prices
         </button>
       </MenuSection>
+      ) : null}
 
       {/* ── Checkmaker: Check Print + saved funding accounts (BLZ flagship only) ── */}
       {internal ? (
@@ -1410,7 +1516,7 @@ export default function Settings() {
               <div className="text-xs text-slate-500 font-semibold mb-2">
                 {profile.logoDataUrl
                   ? "Custom logo on file — used in the app. Tap Save after changing."
-                  : "Default LE logo file — change it anytime."}
+                  : "Upload your company logo. Used on invoices and estimates."}
               </div>
               <div className="flex flex-wrap gap-2">
                 <label className="rounded-xl bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-800 cursor-pointer">
@@ -1459,13 +1565,6 @@ export default function Settings() {
             Manage signatures
           </button>
         </Fld>
-        <Fld label="Calendar account">
-          <input
-            className={inputCls}
-            value={profile.calendarAccount}
-            onChange={(e) => setP("calendarAccount", e.target.value)}
-          />
-        </Fld>
         <Fld label="Default terms">
           <input
             className={inputCls}
@@ -1480,19 +1579,12 @@ export default function Settings() {
             onChange={(e) => setP("emailFrom", e.target.value)}
           />
         </Fld>
-        <Fld label="Pay link base (Cardknox site)">
-          <input
-            className={inputCls}
-            value={profile.payLinkBase}
-            onChange={(e) => setP("payLinkBase", e.target.value)}
-          />
-        </Fld>
         <Fld label="Short name (emails / sign-off)">
           <input
             className={inputCls}
             value={profile.shortName || ""}
             onChange={(e) => setP("shortName", e.target.value)}
-            placeholder="e.g. BLZ Electric"
+            placeholder="Short name on emails"
           />
         </Fld>
         <Fld label="Website">
@@ -1502,37 +1594,86 @@ export default function Settings() {
             onChange={(e) => setP("website", e.target.value)}
           />
         </Fld>
-        <Fld label="Google Drive folder ID (agency applications copy)">
+      </MenuSection>
+
+      {/* ── Products ── */}
+      <MenuSection
+        id="products"
+        title="Products"
+        summary={
+          (profile.productItems || []).length
+            ? `${profile.productItems.length} item${profile.productItems.length === 1 ? "" : "s"}`
+            : "Build the items you sell"
+        }
+        open={openMenu.products}
+        onToggle={() => toggleMenu("products")}
+      >
+        <ProductItemsEditor
+          items={profile.productItems}
+          onChange={(next) => {
+            setP("productItems", next);
+          }}
+        />
+      </MenuSection>
+
+      {/* ── Calendar ── */}
+      <MenuSection
+        id="calendar"
+        title="Calendar"
+        summary={profile.calendarAccount || "Appointments and calendar account"}
+        open={openMenu.calendar}
+        onToggle={() => toggleMenu("calendar")}
+        badge={
+          health ? (
+            <StatusPill ok={!!health?.calendar?.ok} label={health?.calendar?.ok ? "OK" : "Check"} />
+          ) : null
+        }
+      >
+        <p className="text-xs text-slate-500 font-semibold mb-3">
+          Book visits and keep the calendar in sync. Reminders stay on the Reminders tab.
+        </p>
+        <Fld label="Calendar account">
           <input
             className={inputCls}
-            value={profile.gdriveFolderId || ""}
-            onChange={(e) => setP("gdriveFolderId", e.target.value.trim())}
-            placeholder="Optional — Drive folder id for completed applications"
-            data-testid="settings-gdrive-folder"
+            value={profile.calendarAccount}
+            onChange={(e) => setP("calendarAccount", e.target.value)}
+            placeholder="office@yourcompany.com"
+            data-testid="settings-calendar-account"
           />
-          <div className="text-[11px] text-slate-500 mt-1">
-            {gdriveInfo === null
-              ? "Optional. Completed applications always save to the in-app Con Edison Application tab; add a folder id to also copy them to your Google Drive."
-              : gdriveInfo.configured
-                ? `Drive connected (${gdriveInfo.mode === "sa" ? "service account" : "OAuth"}). ${
-                    gdriveInfo.saEmail
-                      ? `Share your folder with ${gdriveInfo.saEmail} (Editor) so uploads land.`
-                      : ""
-                  }`
-                : "Drive credential not configured on the server yet — files still save to the in-app tab. Ask support to enable the Drive integration."}
-          </div>
         </Fld>
+        <div className="flex flex-wrap gap-2 mb-3">
+          <StatusPill ok={!!health?.calendar?.ok} label="Calendar" />
+        </div>
+        <p className="text-sm font-semibold text-slate-700 mb-3">
+          {health?.calendar?.detail || "—"}
+        </p>
+        <button
+          type="button"
+          onClick={refreshCal}
+          disabled={calBusy}
+          className="rounded-xl bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-700"
+        >
+          {calBusy ? "Refreshing…" : "Refresh calendar now"}
+        </button>
+      </MenuSection>
+
+      {/* ── Payments ── */}
+      <MenuSection
+        id="payments"
+        title="Payments"
+        summary="How customers pay — card, Zelle, check"
+        open={openMenu.payments}
+        onToggle={() => toggleMenu("payments")}
+      >
         <div
           className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 mb-3"
           data-testid="settings-payment-methods"
         >
           <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 mb-1">
-            Payment methods (white-label)
+            Payment methods
           </div>
           <p className="text-[11px] text-slate-500 font-semibold mb-3 leading-relaxed">
-            Turn on what customers can use. Enabled methods show on the secure pay page, invoice PDFs, and
-            invoice emails. Card and ACH still use your payment processor; Zelle / Venmo / Cash App show the
-            handles you set below.
+            Turn on what customers can use. Enabled methods show on the pay page, invoices, and emails.
           </p>
           <div className="space-y-2.5 mb-3">
             {PAYMENT_METHOD_OPTIONS.map((opt) => (
@@ -1604,39 +1745,17 @@ export default function Settings() {
               onChange={(e) => setP("checkInstructions", e.target.value)}
             />
             <p className="text-[11px] text-slate-500 font-semibold mt-1">
-              Standard language points customers to the secure link to process a check photo (not email a
-              picture of the check).
+              Points customers to the secure link to process a check photo.
             </p>
           </Fld>
         </div>
-        <Fld label="Letter signature">
-          <select
+        <Fld label="Pay link (card processor site)">
+          <input
             className={inputCls}
-            value={profile.letterSignatureMode || "company"}
-            onChange={(e) => setP("letterSignatureMode", e.target.value)}
-            data-testid="settings-letter-signature-mode"
-          >
-            <option value="company">Company only (e.g. BLZ Electric — no name / President)</option>
-            <option value="signer">Signer name + title (classic)</option>
-          </select>
-          <p className="text-[11px] text-slate-500 font-semibold mt-1">
-            Applies to load letters and other letterhead PDFs. Company mode uses the short name above.
-          </p>
-        </Fld>
-        <Fld label="Source of truth for invoices">
-          <select
-            className={inputCls}
-            value={profile.docSourceOfTruth || "lepro"}
-            onChange={(e) => setP("docSourceOfTruth", e.target.value)}
-            data-testid="settings-doc-source-of-truth"
-          >
-            <option value="lepro">LE Pro (recommended) — this app owns the books</option>
-            <option value="qbo">QuickBooks — QBO owns the books</option>
-          </select>
-          <p className="text-[11px] text-slate-500 font-semibold mt-1">
-            LE Pro mode keeps every invoice this app recorded, even if QuickBooks has not synced
-            it — a sync gap can never hide or drop an invoice. QuickBooks sync stays on either way.
-          </p>
+            value={profile.payLinkBase}
+            onChange={(e) => setP("payLinkBase", e.target.value)}
+            placeholder="https://"
+          />
         </Fld>
         <Fld label="Deposit-to banks (one per line)">
           <textarea
@@ -1651,13 +1770,73 @@ export default function Settings() {
                   .filter(Boolean)
               )
             }
-            placeholder={"Martin Dorkin\nWells Fargo\nBLZ Chase"}
+            placeholder={"Bank 1\nBank 2"}
             data-testid="settings-deposit-banks"
           />
           <p className="text-[11px] text-slate-500 font-semibold mt-1">
             Shown when you record a check or Zelle — which bank the money goes into.
           </p>
         </Fld>
+      </MenuSection>
+
+      {/* ── Documents ── */}
+      <MenuSection
+        id="documents"
+        title="Documents"
+        summary="Letterhead, signatures, invoice source"
+        open={openMenu.documents}
+        onToggle={() => toggleMenu("documents")}
+      >
+        <Fld label="Letter signature">
+          <select
+            className={inputCls}
+            value={profile.letterSignatureMode || "company"}
+            onChange={(e) => setP("letterSignatureMode", e.target.value)}
+            data-testid="settings-letter-signature-mode"
+          >
+            <option value="company">Company only (short name — no person title)</option>
+            <option value="signer">Signer name + title (classic)</option>
+          </select>
+          <p className="text-[11px] text-slate-500 font-semibold mt-1">
+            Applies to letters. Company mode uses the short name on Company.
+          </p>
+        </Fld>
+        <Fld label="Source of truth for invoices">
+          <select
+            className={inputCls}
+            value={profile.docSourceOfTruth || "lepro"}
+            onChange={(e) => setP("docSourceOfTruth", e.target.value)}
+            data-testid="settings-doc-source-of-truth"
+          >
+            <option value="lepro">This app (recommended) — owns the books</option>
+            <option value="qbo">QuickBooks — QBO owns the books</option>
+          </select>
+          <p className="text-[11px] text-slate-500 font-semibold mt-1">
+            This-app mode keeps every invoice recorded here, even if QuickBooks has not synced it.
+          </p>
+        </Fld>
+        {permitsOn ? (
+          <Fld label="Google Drive folder ID (agency applications copy)">
+            <input
+              className={inputCls}
+              value={profile.gdriveFolderId || ""}
+              onChange={(e) => setP("gdriveFolderId", e.target.value.trim())}
+              placeholder="Optional — Drive folder id for completed applications"
+              data-testid="settings-gdrive-folder"
+            />
+            <div className="text-[11px] text-slate-500 mt-1">
+              {gdriveInfo === null
+                ? "Optional. Completed applications always save in the app; add a folder id to also copy them to Drive."
+                : gdriveInfo.configured
+                  ? `Drive connected (${gdriveInfo.mode === "sa" ? "service account" : "OAuth"}). ${
+                      gdriveInfo.saEmail
+                        ? `Share your folder with ${gdriveInfo.saEmail} (Editor) so uploads land.`
+                        : ""
+                    }`
+                  : "Drive credential not configured on the server yet — files still save in the app."}
+            </div>
+          </Fld>
+        ) : null}
       </MenuSection>
 
       {/* ── Features (plans & toggles, categorized) ── */}
@@ -1669,7 +1848,7 @@ export default function Settings() {
         onToggle={() => toggleMenu("features")}
       >
         <p className="text-xs text-slate-500 font-semibold mb-3">
-          Plans and features for this company. Open a category to turn items on or off.
+          Turn documents and helpers on or off. Calendar is above. Payment methods are under Payments.
         </p>
         {/* Plan/modules are subscription-driven (read-only). */}
         <div className="mb-3" data-testid="settings-plan">
@@ -1733,10 +1912,10 @@ export default function Settings() {
         )}
       </MenuSection>
 
-      {/* ── Special features (integrations that own their own sub-switches) ── */}
+      {/* ── QuickBooks (integrations that own their own sub-switches) ── */}
       <MenuSection
         id="special"
-        title="Special features"
+        title="QuickBooks"
         summary={
           qbSyncOn
             ? qbInvoicesOn && qbEstimatesOn
@@ -2300,9 +2479,15 @@ export default function Settings() {
         >
           Log off
         </button>
-        <p className="text-[11px] text-slate-400 mt-2 font-semibold" data-testid="settings-app-version">
-          Version shows under Log off on the left (e.g. V348 · full parity build).
-        </p>
+        {appVersionLabel ? (
+          <p className="text-[11px] text-slate-400 mt-2 font-semibold" data-testid="settings-app-version">
+            {appVersionLabel}
+          </p>
+        ) : (
+          <p className="text-[11px] text-slate-400 mt-2 font-semibold" data-testid="settings-app-version">
+            This device
+          </p>
+        )}
       </MenuSection>
 
       {sigSheetOpen ? (

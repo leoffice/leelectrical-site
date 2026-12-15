@@ -32,8 +32,40 @@ function fmtBalanceNow(bal) {
 }
 
 function fmtPayDate(iso) {
-  const d = iso ? new Date(iso + "T12:00:00") : new Date();
+  const raw = String(iso || "").slice(0, 10);
+  const d = raw ? new Date(raw + "T12:00:00") : new Date();
   return d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function sameMoney(a, b) {
+  const x = parseMoney(a);
+  const y = parseMoney(b);
+  if (x == null || y == null) return false;
+  return Math.abs(x - y) < 0.02;
+}
+
+/** Ledger plus this payment when the job store has not caught up yet. */
+function receiptPayments(payments, thisPay) {
+  const list = (Array.isArray(payments) ? payments : [])
+    .map((p) => ({
+      date: String(p?.date || p?.payDate || "").slice(0, 10),
+      method: String(p?.method || p?.type || "Payment").trim() || "Payment",
+      amount: parseMoney(p?.amount),
+    }))
+    .filter((p) => p.amount != null && p.amount > 0);
+  const n = parseMoney(thisPay?.amount);
+  if (n == null || n <= 0) return list;
+  const day = String(thisPay?.date || "").slice(0, 10);
+  const already = list.some(
+    (p) => sameMoney(p.amount, n) && (!day || !p.date || p.date === day)
+  );
+  if (already) return list;
+  list.push({
+    date: day,
+    method: String(thisPay?.method || "Payment").trim() || "Payment",
+    amount: n,
+  });
+  return list;
 }
 
 function escapeHtml(s) {
@@ -65,7 +97,7 @@ export function paymentReceiptHeadline({
     return Number.isFinite(n) && n > 0 && n < 0.999;
   });
   if (partialQty) return "Deposit received";
-  if (balanceNow != null && Number(balanceNow) > 0.01) return "Deposit received";
+  if (balanceNow != null && Number(balanceNow) > 0.01) return "Partial payment";
   return "Payment received";
 }
 
@@ -82,6 +114,12 @@ function buildPaymentConfirmBodyHtml({
   balanceNow,
   viewLink = "",
   headline = "Payment received",
+  invoiceTotalLabel = "",
+  thisPaymentLabel = "",
+  history = [],
+  totalPaidLabel = "",
+  percentLabel = "",
+  statusLabel = "",
 }) {
   const balanceClass = balanceNow != null && balanceNow <= 0.01 ? "#047857" : "#0f172a";
   const balLabel =
@@ -98,6 +136,11 @@ function buildPaymentConfirmBodyHtml({
       `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Invoice</td><td style="padding:6px 0;text-align:right;font-weight:600;color:#0f172a;font-size:14px;">#${escapeHtml(inv)}</td></tr>`
     );
   }
+  if (invoiceTotalLabel) {
+    rows.push(
+      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Invoice total</td><td style="padding:6px 0;text-align:right;font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(invoiceTotalLabel)}</td></tr>`
+    );
+  }
   if (applied) {
     rows.push(
       `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Applied to invoice</td><td style="padding:6px 0;text-align:right;font-weight:700;color:#2563eb;font-size:16px;">${escapeHtml(applied)}</td></tr>`
@@ -112,10 +155,30 @@ function buildPaymentConfirmBodyHtml({
     rows.push(
       `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Total amount paid</td><td style="padding:6px 0;text-align:right;font-weight:800;color:#0f172a;font-size:16px;">${escapeHtml(total)}</td></tr>`
     );
-  } else if (applied && !feeAmt) {
-    // Single amount still labeled as total when no fee split
+  } else if (thisPaymentLabel) {
     rows.push(
-      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Total amount paid</td><td style="padding:6px 0;text-align:right;font-weight:800;color:#2563eb;font-size:16px;">${escapeHtml(applied)}</td></tr>`
+      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">This payment</td><td style="padding:6px 0;text-align:right;font-weight:800;color:#2563eb;font-size:16px;">${escapeHtml(thisPaymentLabel)}</td></tr>`
+    );
+  }
+  for (const row of history) {
+    const bits = [row.date, row.method].filter(Boolean).join(" · ");
+    rows.push(
+      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">${escapeHtml(bits || "Payment")}</td><td style="padding:6px 0;text-align:right;font-weight:600;color:#0f172a;font-size:14px;">${escapeHtml(row.amount)}</td></tr>`
+    );
+  }
+  if (totalPaidLabel) {
+    rows.push(
+      `<tr><td style="padding:6px 0;color:#334155;font-weight:700;font-size:14px;">Total paid so far</td><td style="padding:6px 0;text-align:right;font-weight:800;color:#0f172a;font-size:16px;">${escapeHtml(totalPaidLabel)}</td></tr>`
+    );
+  }
+  if (percentLabel) {
+    rows.push(
+      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Percent paid</td><td style="padding:6px 0;text-align:right;font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(percentLabel)}</td></tr>`
+    );
+  }
+  if (statusLabel) {
+    rows.push(
+      `<tr><td style="padding:6px 0;color:#64748b;font-size:14px;">Status</td><td style="padding:6px 0;text-align:right;font-weight:800;color:${balanceClass};font-size:14px;">${escapeHtml(statusLabel)}</td></tr>`
     );
   }
   rows.push(
@@ -189,6 +252,12 @@ export function buildPaymentConfirmEmail({
   isDeposit,
   invoiceProgressPct,
   lineQtys,
+  /** Invoice face amount. */
+  invoiceTotal,
+  /** Earlier payments on this invoice: { date, method, amount }. */
+  payments,
+  /** Method for the payment that just posted. */
+  method,
 } = {}) {
   const inv = String(invoiceNo || "").trim();
   const appliedN =
@@ -204,7 +273,31 @@ export function buildPaymentConfirmEmail({
   const applied = fmtMoneyPrecise(appliedN);
   const feeAmt = feeN != null && feeN > 0.001 ? fmtMoneyPrecise(feeN) : "";
   const total = fmtMoneyPrecise(totalN);
-  const balance = fmtBalanceNow(balanceNow);
+  const history = receiptPayments(payments, {
+    amount: appliedN,
+    date: payDate,
+    method,
+  });
+  const paidSum = history.reduce((s, p) => s + p.amount, 0);
+  let invoiceN = invoiceTotal != null && invoiceTotal !== "" ? parseMoney(invoiceTotal) : null;
+  const balN = balanceNow != null && balanceNow !== "" ? Number(balanceNow) : null;
+  if (invoiceN == null && balN != null && Number.isFinite(balN)) {
+    invoiceN = Math.round((paidSum + Math.max(0, balN)) * 100) / 100;
+  }
+  const totalPaidN = paidSum;
+  const remainN =
+    balN != null && Number.isFinite(balN)
+      ? balN
+      : invoiceN != null
+        ? Math.max(0, Math.round((invoiceN - totalPaidN) * 100) / 100)
+        : null;
+  const pct =
+    invoiceN && invoiceN > 0
+      ? Math.min(100, Math.round((totalPaidN / invoiceN) * 100))
+      : null;
+  const settled = remainN != null && remainN <= 0.01;
+  const statusLabel = remainN == null ? "" : settled ? "Paid in full" : "Partial payment";
+  const balance = remainN == null ? "" : settled ? "Paid in full" : fmtMoneyPrecise(remainN);
   const dateStr = fmtPayDate(payDate);
   const company =
     String(tenant.name || tenant.companyName || PAYMENT_CONFIRM_COMPANY).trim() ||
@@ -235,6 +328,16 @@ export function buildPaymentConfirmEmail({
       balanceNow,
       viewLink: link,
       headline,
+      invoiceTotalLabel: invoiceN != null ? fmtMoneyPrecise(invoiceN) : "",
+      thisPaymentLabel: applied,
+      history: history.map((p) => ({
+        date: p.date ? fmtPayDate(p.date) : "",
+        method: p.method,
+        amount: fmtMoneyPrecise(p.amount),
+      })),
+      totalPaidLabel: fmtMoneyPrecise(totalPaidN),
+      percentLabel: pct != null ? `${pct}%` : "",
+      statusLabel,
     }),
     tenant: { name: company, logoUrl: tenant.logoUrl || tenant.logoSrc },
     preheader: inv ? `${headline} — Invoice #${inv}` : `${headline} — thank you`,
@@ -247,9 +350,18 @@ export function buildPaymentConfirmEmail({
     inv ? `Invoice #${inv}` : "",
     applied ? `Applied to invoice: ${applied}` : "",
     feeAmt ? `Processing fee: ${feeAmt}` : "",
-    total && total !== applied ? `Total amount paid: ${total}` : applied ? `Total amount paid: ${applied}` : "",
+    total && total !== applied ? `Charged this time: ${total}` : "",
+    invoiceN != null ? `Invoice total: ${fmtMoneyPrecise(invoiceN)}` : "",
+    applied ? `This payment: ${applied}` : "",
+    ...history.map(
+      (p) =>
+        `Payment: ${[p.date ? fmtPayDate(p.date) : "", p.method].filter(Boolean).join(" · ")} ${fmtMoneyPrecise(p.amount)}`
+    ),
+    totalPaidN ? `Total paid so far: ${fmtMoneyPrecise(totalPaidN)}` : "",
+    pct != null ? `Percent paid: ${pct}%` : "",
     `Date: ${dateStr}`,
-    balance ? `Updated balance: ${balance}` : "",
+    balance ? `Balance remaining: ${balance}` : "",
+    statusLabel ? `Status: ${statusLabel}` : "",
     link ? `View invoice / updated balance & transaction history: ${link}` : "",
     "",
     headline === "Deposit received"

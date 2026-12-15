@@ -103,6 +103,15 @@ describe("#44 jobs-list Invoice offers View as well as Send", () => {
     expect(screen.getByText(/Send with Payment Link/i)).toBeInTheDocument();
   });
 
+  it("Send with Payment Link skips Opening picker and opens the confirm window", async () => {
+    mockServer();
+    const user = userEvent.setup();
+    renderNode(<QuickSendSheet job={JOB} onClose={() => {}} />);
+    await user.click(screen.getByTestId("send-with-pay"));
+    expect(screen.queryByText("Opening…")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("send-confirm-intro")).toBeInTheDocument();
+  });
+
   it("View/Pay Invoice expands condensed line items (description, qty, amount)", async () => {
     mockServer();
     const user = userEvent.setup();

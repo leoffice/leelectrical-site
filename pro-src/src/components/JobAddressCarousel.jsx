@@ -31,6 +31,9 @@ export default function JobAddressCarousel({
   onConed,
   onDob,
   paperTrackOpen = null,
+  onReviewLetter,
+  onAttachLetterToInvoice,
+  onAttachLetterToEstimate,
 }) {
   const list = jobs || [];
   if (!list.length) return null;
@@ -92,6 +95,9 @@ export default function JobAddressCarousel({
           onConed={onConed}
           onDob={onDob}
           paperTrackOpen={paperTrackOpen}
+          onReviewLetter={onReviewLetter}
+          onAttachLetterToInvoice={onAttachLetterToInvoice}
+          onAttachLetterToEstimate={onAttachLetterToEstimate}
         />
       </div>
     </div>

@@ -1,6 +1,6 @@
 // SupabaseAdapter — STUB for the future Postgres backend.
 // Schema lives in pro-src/supabase/schema.sql. Same interface as the
-// NetlifyStoreAdapter so the app can switch with zero UI changes
+// live store adapter so the app can switch with zero UI changes
 // (localStorage key "lepro_adapter" = "supabase").
 //
 // TODO(module 2+):
@@ -10,7 +10,7 @@
 //      URL/key via Vite env (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).
 //   2. Auth: supabase.auth.signInWithOtp (magic link) — profiles.role gates
 //      write access via RLS (see schema.sql).
-//   3. Migration: one-time script reads jobsdata+state from Netlify, splits
+//   3. Migration: one-time script reads jobsdata+state from the live store, splits
 //      each merged job into customers + jobs + job_steps rows.
 //   4. Realtime: supabase.channel("jobs").on("postgres_changes", ...) to
 //      replace the dashboard's polling.
@@ -18,7 +18,7 @@
 /* eslint-disable no-unused-vars */
 
 const NOT_READY =
-  "SupabaseAdapter is not implemented yet — module 1 ships with the NetlifyStoreAdapter. See pro-src/supabase/schema.sql.";
+  "SupabaseAdapter is not implemented yet — module 1 ships with the live store adapter. See pro-src/supabase/schema.sql.";
 
 export function createSupabaseAdapter() {
   return {
@@ -79,7 +79,7 @@ export function createSupabaseAdapter() {
     },
 
     async listDevTasks() {
-      // TODO: dev tasks stay on the Netlify store until the team fully moves.
+      // TODO: dev tasks stay on the live store until the team fully moves.
       throw new Error(NOT_READY);
     },
   };

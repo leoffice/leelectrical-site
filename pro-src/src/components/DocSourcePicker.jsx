@@ -21,20 +21,13 @@ export default function DocSourcePicker({ title, prompt, kind, onPick, onBack })
   const product = productName(config);
 
   // Local-only docs: skip the picker and go straight to local.
+  // Do not leave an "Opening…" sheet up — that stuck the send window
+  // when QuickBooks send/view is off (Levi 2026-10-09).
   useEffect(() => {
     if (!qboDocsOn) onPick?.("local");
   }, [qboDocsOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!qboDocsOn) {
-    return (
-      <Sheet title={title} onClose={onBack}>
-        <p className="text-sm text-slate-500 mb-3" data-testid="doc-source-local-only">
-          Using the local {word} from this job (QuickBooks send/view is off — data still syncs).
-        </p>
-        <div className="text-sm text-slate-400 text-center py-2">Opening…</div>
-      </Sheet>
-    );
-  }
+  if (!qboDocsOn) return null;
 
   return (
     <Sheet title={title} onClose={onBack}>

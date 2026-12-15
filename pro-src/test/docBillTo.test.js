@@ -62,6 +62,32 @@ describe("docBillTo — renew bill-to vs service", () => {
     expect(svc?.value).toMatch(/Hampton/i);
   });
 
+  it("kitchen invoice prints name, phone, billing street, email, and service on two lines even when they match", () => {
+    const job = {
+      customer: "Yakov Malka",
+      phone: "347-693-4131",
+      email: "jhmalka@gmail.com",
+      billingAddress: "682 Montgomery Street, Brooklyn, NY 11213",
+      serviceAddress: "682 Montgomery Street, Brooklyn, NY 11213",
+      invoiceNo: "D-201987",
+      amount: 780,
+      invoiceLines: [{ description: "Deposit", qty: 1, unitPrice: 780 }],
+    };
+    const d = mapJobToQbDocData(job, "invoice");
+    const bill = d.billTo.addressLines.join("\n");
+    expect(d.billTo.name).toMatch(/Yakov Malka/);
+    expect(bill).toMatch(/347-693-4131/);
+    expect(bill).toMatch(/682 Montgomery Street/);
+    expect(bill).toMatch(/jhmalka@gmail\.com/i);
+    const svc = (d.customFields || []).find((f) => /service/i.test(f.label));
+    expect(svc?.value).toMatch(/682 Montgomery Street/);
+    expect(String(svc?.value || "")).toMatch(/\n/);
+    const pdf = mapJobToInvoicePdfData(job);
+    expect(pdf.billTo.address).toMatch(/347-693-4131/);
+    expect(pdf.billTo.address).toMatch(/682 Montgomery/);
+    expect(pdf.serviceAddress).toMatch(/682 Montgomery/);
+  });
+
   it("legacy invoicePdf map matches", () => {
     const d = mapJobToInvoicePdfData(renewShell);
     expect(d.billTo.address).toMatch(/yossi6886@gmail\.com/i);

@@ -32,10 +32,9 @@ import {
   agingStripeColor,
   customerAmountSummary,
   customerContact,
-  customerNameMatches,
   fmtAmountDue,
+  foldStrongCustomerGroups,
   groupJobsByServiceAddress,
-  normalizeCustomer,
   oldestOpenInvoiceAgeDays,
   openBalance,
   unknownCustomers,
@@ -68,7 +67,7 @@ import {
 } from "../lib/customerListView.js";
 
 /** Gray subline under customer name — jobs / open invoices / invoiced / paid. */
-function customerMetaLine(sum) {
+export function customerMetaLine(sum) {
   const parts = [`${sum.jobCount} job${sum.jobCount === 1 ? "" : "s"}`];
   if (sum.openInvoices > 0) {
     parts.push(sum.openInvoices === 1 ? "1 open invoice" : `${sum.openInvoices} open invoices`);
@@ -81,7 +80,7 @@ function customerMetaLine(sum) {
   return parts.join(" · ");
 }
 
-function singleJobMetaLine(job) {
+export function singleJobMetaLine(job) {
   // Estimates never read as "invoiced" — only real invoices.
   if (!String(job?.invoiceNo || "").trim()) {
     if (job?.estimateNo) return `Est #${job.estimateNo}`;
@@ -101,7 +100,7 @@ function singleJobMetaLine(job) {
 }
 
 /** Bottom-edge tint when any job in the group needs follow-up. */
-function AttentionGradient({ show }) {
+export function AttentionGradient({ show }) {
   if (!show) return null;
   return (
     <div
@@ -113,7 +112,7 @@ function AttentionGradient({ show }) {
 }
 
 /** Aging rail on the card left — older open balance = darker red; keeps card body full-width. */
-function AgingSideRail({ jobs }) {
+export function AgingSideRail({ jobs }) {
   const age = oldestOpenInvoiceAgeDays(jobs);
   if (age == null) {
     return (
@@ -139,7 +138,7 @@ function AgingSideRail({ jobs }) {
 
 /** Expanded customer body: billing first (tap → customer info), then each
  *  service address. Paid/closed rows only when the query hits inv/est/payment #. */
-function CustomerExpandPanel({
+export function CustomerExpandPanel({
   jobs,
   onOpenCustomer,
   openInvoicesOnly = false,
@@ -248,7 +247,7 @@ function CustomerExpandPanel({
 }
 
 /** Short job description line — titles or invoice numbers. */
-function jobTitlesHint(list, max = 3) {
+export function jobTitlesHint(list, max = 3) {
   const bits = list
     .map((j) => j.title || (j.invoiceNo ? `Inv #${j.invoiceNo}` : ""))
     .filter(Boolean);
@@ -259,7 +258,7 @@ function jobTitlesHint(list, max = 3) {
 
 /** Customer row: entire header is one tap target; optional chevron toggles inline jobs.
  *  Name max 2 lines; name + amount stay together so the whole card stays tappable. */
-function ClientListHeader({ name, amount, meta, hint, onCardClick, trailing, avatar, headless = false }) {
+export function ClientListHeader({ name, amount, meta, hint, onCardClick, trailing, avatar, headless = false }) {
   const body = (
     <div className="flex items-start gap-2 min-w-0">
       {avatar}
@@ -321,9 +320,9 @@ function ClientListHeader({ name, amount, meta, hint, onCardClick, trailing, ava
   );
 }
 
-const IDLE_COLLAPSE_MS = 10_000; // expanded customer rows fold back after ~10s idle
-const PARENT_SUB_COLLAPSE_MS = 30_000; // parent + sub-company rows stay open ~30s
-const SEARCH_IDLE_MS = 10_000; // clear search + collapse after ~10s without interaction
+export const IDLE_COLLAPSE_MS = 10_000; // expanded customer rows fold back after ~10s idle
+export const PARENT_SUB_COLLAPSE_MS = 30_000; // parent + sub-company rows stay open ~30s
+export const SEARCH_IDLE_MS = 10_000; // clear search + collapse after ~10s without interaction
 
 const isParentBoardKey = (key) => String(key || "").startsWith("p:");
 const SORT_LS_KEY = "lepro_jobs_sort_v1"; // persisted sort-by choice
@@ -339,6 +338,31 @@ const loadSort = () => {
 
 /** How many customer rows to paint first — rest load as you scroll (keeps open snappy). */
 const LIST_PAGE = 24;
+/** Auto-scroll never mounts more than this. Past this, Levi taps "Show more".
+ *  Infinite IntersectionObserver used to keep firing until all ~4k cards were
+ *  in the DOM — that's why Add/Payment felt dead (15s longtask). */
+const LIST_AUTO_CAP = 48;
+
+function JobsListMore({ listLimit, total, moreRef, onMore }) {
+  if (listLimit >= total) return null;
+  if (listLimit >= LIST_AUTO_CAP) {
+    return (
+      <button
+        type="button"
+        className="w-full py-3 text-center text-xs font-semibold text-slate-600 active:bg-slate-50"
+        data-testid="jobs-list-more"
+        onClick={onMore}
+      >
+        Show more
+      </button>
+    );
+  }
+  return (
+    <div ref={moreRef} className="py-3 text-center text-xs text-slate-400" data-testid="jobs-list-more">
+      Loading more customers…
+    </div>
+  );
+}
 
 /** Cross-mount cache for the heavy customer regroup (keyed by jobs array identity). */
 let baseGroupsCache = { jobs: null, sort: null, value: null };
@@ -371,7 +395,7 @@ function BalanceCardDetail({ row, onOpen, onInteract, searchQuery = "" }) {
  * the detail open in place; it never navigates and never moves the row.
  * Expanded rows auto-fold after ~10s idle (re-armed on touch inside).
  */
-const BalanceCard = React.memo(function BalanceCard({
+export const BalanceCard = React.memo(function BalanceCard({
   row,
   expanded,
   onToggle,
@@ -429,7 +453,7 @@ const BalanceCard = React.memo(function BalanceCard({
 });
 
 /** Sort picker — pick for now, or "Set as default" to persist it per user. */
-function SortSheet({ value, onPick, onSetDefault, onClose }) {
+export function SortSheet({ value, onPick, onSetDefault, onClose }) {
   return (
     <Sheet title="Sort customers" onClose={onClose}>
       <div className="space-y-1.5">
@@ -468,7 +492,7 @@ function SortSheet({ value, onPick, onSetDefault, onClose }) {
 }
 
 /** First-load spinner — after a few seconds offer Retry so a hung fetch isn't silent. */
-function JobsLoadingCard({ onRetry }) {
+export function JobsLoadingCard({ onRetry }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setSlow(true), 12_000);
@@ -496,7 +520,7 @@ function JobsLoadingCard({ onRetry }) {
   );
 }
 
-export default function Jobs({
+function Jobs({
   embedded,
   collapseGroups = false,
   activeJobId = "",
@@ -717,54 +741,9 @@ export default function Jobs({
       if (!map.has(k)) map.set(k, []);
       map.get(k).push(j);
     }
-    const nameToGroup = new Map(); // normalized name -> first "g:" key containing it
-    const qboToGroup = new Map(); // qboCustomerId -> "q:" group key
-    for (const [k, list] of map) {
-      if (k.startsWith("g:")) {
-        for (const j of list) {
-          const n = normalizeCustomer(j.customer);
-          if (n && !nameToGroup.has(n)) nameToGroup.set(n, k);
-        }
-      }
-      if (k.startsWith("q:")) {
-        qboToGroup.set(k.slice(2), k);
-      }
-    }
-    for (const [k, list] of [...map]) {
-      if (!k.startsWith("c:")) continue;
-      const name = k.slice(2);
-      let target = nameToGroup.get(name);
-      if (!target) {
-        for (const [nn, gk] of nameToGroup) {
-          if (customerNameMatches({ customer: nn }, name)) {
-            target = gk;
-            break;
-          }
-        }
-      }
-      if (!target) {
-        for (const j of list) {
-          const qid = String(j.qboCustomerId || "").trim();
-          if (qid && qboToGroup.has(qid)) {
-            target = qboToGroup.get(qid);
-            break;
-          }
-        }
-      }
-      if (!target) {
-        for (const [qk, qgk] of qboToGroup) {
-          const qlist = map.get(qgk) || [];
-          if (qlist.some((j) => customerNameMatches(j, name) || customerNameMatches({ customer: j.personName }, name))) {
-            target = qgk;
-            break;
-          }
-        }
-      }
-      if (target) {
-        map.set(target, sortJobs(map.get(target).concat(list), sort));
-        map.delete(k);
-      }
-    }
+    // Name-only and one-word person names stay off an existing card.
+    // A job joins only when 3 identity points match.
+    foldStrongCustomerGroups(map);
     const value = [...map.entries()].map(([k, list]) => [k, sortJobs(list, sort)]);
     baseGroupsCache = { jobs: active, sort, value };
     return value;
@@ -1057,25 +1036,25 @@ export default function Jobs({
   const otherRoom = Math.max(0, paintLimit - balanceRows.length);
   const visibleOtherRows = otherRows.slice(0, otherRoom);
   useEffect(() => {
-    if (!listActive) return;
+    if (!listActive || sheetsBlockBoard) return;
     const el = listMoreRef.current;
     if (!el || listLimit >= totalListRows) return;
+    // Never auto-mount the whole ~4k board. Cap silent growth; "Show more" after that.
+    if (listLimit >= LIST_AUTO_CAP) return;
     if (typeof IntersectionObserver !== "function") {
-      // No IO (tests / old webview) — reveal the rest in a couple of frames.
-      const t = setTimeout(() => setListLimit(totalListRows), 0);
+      const t = setTimeout(() => setListLimit((n) => Math.min(LIST_AUTO_CAP, totalListRows, n + LIST_PAGE)), 0);
       return () => clearTimeout(t);
     }
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setListLimit((n) => Math.min(totalListRows, n + LIST_PAGE));
-        }
+        if (!entries.some((e) => e.isIntersecting)) return;
+        setListLimit((n) => Math.min(LIST_AUTO_CAP, totalListRows, n + LIST_PAGE));
       },
-      { root: null, rootMargin: "240px 0px", threshold: 0 }
+      { root: null, rootMargin: "120px 0px", threshold: 0 }
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [listLimit, totalListRows, effFilter, deferredQ, sort, view, custSort, listActive]);
+  }, [listLimit, totalListRows, effFilter, deferredQ, sort, view, custSort, listActive, sheetsBlockBoard]);
 
   const quickSend = (job) => {
     if (!job.email) return showToast("No email on file — add one first");
@@ -1189,7 +1168,10 @@ export default function Jobs({
         {!embedded && listActive ? (
           <button
             type="button"
-            onClick={() => setNewJob({ step: "choose", context: null })}
+            onClick={() => {
+              holdPromptScansForMs(25_000);
+              setNewJob({ step: "choose", context: null });
+            }}
             aria-label="Add"
             data-testid="fab-add"
             className="shrink-0 flex items-center gap-1.5 rounded-xl bg-slate-900 text-white text-sm font-bold px-3.5 py-2.5 shadow-sm hover:bg-slate-800 active:opacity-80"
@@ -1335,15 +1317,12 @@ export default function Jobs({
               searchQuery={deferredQ}
             />
           ))}
-          {listLimit < totalListRows ? (
-            <div
-              ref={listMoreRef}
-              className="py-3 text-center text-xs text-slate-400"
-              data-testid="jobs-list-more"
-            >
-              Loading more customers…
-            </div>
-          ) : null}
+          <JobsListMore
+            listLimit={listLimit}
+            total={totalListRows}
+            moreRef={listMoreRef}
+            onMore={() => setListLimit((n) => Math.min(totalListRows, n + LIST_PAGE))}
+          />
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -1568,15 +1547,12 @@ export default function Jobs({
               </div>
             );
           })}
-          {listLimit < totalListRows ? (
-            <div
-              ref={listMoreRef}
-              className="py-3 text-center text-xs text-slate-400"
-              data-testid="jobs-list-more"
-            >
-              Loading more customers…
-            </div>
-          ) : null}
+          <JobsListMore
+            listLimit={listLimit}
+            total={totalListRows}
+            moreRef={listMoreRef}
+            onMore={() => setListLimit((n) => Math.min(totalListRows, n + LIST_PAGE))}
+          />
         </div>
       )}
       {/* #56 — customers on file not yet on the board. Tap → import + open invoices. */}
@@ -1669,3 +1645,5 @@ export default function Jobs({
     </div>
   );
 }
+
+export default React.memo(Jobs);

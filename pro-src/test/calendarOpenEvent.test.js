@@ -33,12 +33,50 @@ describe("open schedule calendar → event", () => {
     expect(hit?.id).toBe("ev-insp");
   });
 
-  it("findEventForInsight uses appliedEventId then same-time match", () => {
+  it("findEventForInsight uses appliedEventId then same-time inspection match", () => {
     const events = [{ id: "pending-9", summary: "Inspection", start: "2026-08-15T14:00", colorId: "11" }];
     expect(
       findEventForInsight({ dateTime: "2026-08-15T14:00", appliedEventId: "pending-9" }, null, events)?.id
     ).toBe("pending-9");
     expect(findEventForInsight({ dateTime: "2026-08-15T14:00" }, null, events)?.id).toBe("pending-9");
+  });
+
+  it("findEventForInsight does not treat a random same-day event as already on calendar", () => {
+    const events = [
+      {
+        id: "2olutojquq5b1up2nvut8m3btc_20260831T140000Z",
+        summary: "Do you still want to keep the accounts active",
+        start: "2026-08-31T10:00:00-04:00",
+      },
+    ];
+    const hit = findEventForInsight(
+      {
+        dateTime: "2026-08-31T10:30",
+        address: "1337 PRESIDENT ST, BROOKLYN, NY 11213",
+        appointmentType: "inspection",
+      },
+      null,
+      events
+    );
+    expect(hit).toBeNull();
+  });
+
+  it("findEventForInsight same-day still matches a real inspection by keyword", () => {
+    const events = [
+      { id: "ev-noise", summary: "Standup", start: "2026-08-31T09:00" },
+      {
+        id: "ev-insp",
+        summary: "Con Edison inspection — 10:30 AM",
+        start: "2026-08-31T10:30",
+        location: "1337 President St",
+      },
+    ];
+    const hit = findEventForInsight(
+      { dateTime: "2026-08-31T10:30", address: "1337 PRESIDENT ST", appointmentType: "inspection" },
+      null,
+      events
+    );
+    expect(hit?.id).toBe("ev-insp");
   });
 
   it("stashCalendarPick survives for Today consume", () => {

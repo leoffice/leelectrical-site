@@ -595,9 +595,10 @@ describe("responsive layout — 390px and 1280px", () => {
     const sheet = await screen.findByTestId("nav-more-sheet");
     // Nothing may fall out of the mobile UI by being neither primary nor
     // overflow — this is the assertion that would catch that.
-    ["Company", "Settings", "Archive", "Build", "Dev"].forEach((t) =>
+    ["Company", "Settings", "Build", "Dev"].forEach((t) =>
       expect(within(sheet).getByText(t)).toBeInTheDocument()
     );
+    expect(within(sheet).queryByText("Archive")).not.toBeInTheDocument();
   });
 
   it("390px: tapping a More entry navigates there and closes the sheet", async () => {
@@ -629,7 +630,8 @@ describe("responsive layout — 390px and 1280px", () => {
     renderApp("#/job/J-1?fold=0");
     await screen.findByTestId("detail-pane");
     const sidebar = screen.getByTestId("sidebar");
-    ["Customers", "Calendar", "Dev", "Archive"].forEach((t) => expect(within(sidebar).getByText(t)).toBeInTheDocument());
+    ["Customers", "Calendar", "Dev"].forEach((t) => expect(within(sidebar).getByText(t)).toBeInTheDocument());
+    expect(within(sidebar).queryByText("Archive")).not.toBeInTheDocument();
     expect(within(sidebar).getByTestId("sync-chip")).toBeInTheDocument();
     const listPane = screen.getByTestId("list-pane");
     expect(listPane.className).toContain("lg:block"); // job list beside detail

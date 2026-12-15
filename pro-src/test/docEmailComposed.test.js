@@ -182,7 +182,7 @@ const EST_JOB = {
 };
 
 describe("composed estimate email", () => {
-  it('uses "View/Accept Estimate" CTA and a short /pay/ landing link', async () => {
+  it('uses "Review and Accept" CTA and a short /pay/ landing link', async () => {
     const res = await sendDocEmail({
       job: EST_JOB,
       kind: "estimate",
@@ -191,7 +191,7 @@ describe("composed estimate email", () => {
       filename: "Estimate-25499.pdf",
     });
     expect(res.ok).toBe(true);
-    expect(sent.html).toContain("View/Accept Estimate");
+    expect(sent.html).toContain("Review and Accept");
     expect(sent.html).not.toContain("View Estimate");
     expect(sent.html).toMatch(/href="https:\/\/leelectrical\.us\/pay\/[0-9]{5,8}-[a-z0-9]{4}"/i);
     expect(sent.text).toMatch(/View and approve/i);
@@ -214,7 +214,7 @@ describe("composed estimate email", () => {
     expect(rec.payload.pay).toBe("");
   });
 
-  it("lists the breakdown once — LINE ITEMS card, no QBO 1 X dump, no greeting dump", async () => {
+  it("lists the breakdown once — Review and Accept, then billing, then descriptions", async () => {
     const dump =
       "Hi Mendy,\n\nYour estimate #25499 is ready.\n\nLine items:\n" +
       "- Service — $2,200.00\n- Service — $3,300.00\n" +
@@ -229,21 +229,23 @@ describe("composed estimate email", () => {
       message: dump,
     });
     const html = sent.html;
-    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
-    expect((html.match(/View\/Accept Estimate/g) || []).length).toBe(1);
+    expect(html).not.toContain("LINE ITEMS");
+    expect(html).toContain("Review and Accept");
+    expect((html.match(/Review and Accept/g) || []).length).toBe(1);
     expect(html).toContain("100A upgrade");
     expect(html).toContain("200A upgrade");
-    expect(html).not.toContain("1 X $");
+    expect(html).toContain("1 X $");
     expect(html).not.toContain("Line items:");
     expect(html).toContain("Hi Mendy");
     expect(html).toContain("The PDF is attached");
     const descHits = (html.match(/100A upgrade/g) || []).length;
     expect(descHits).toBe(1);
-    // Greeting sits above the card — not a second dump below it.
-    const greetAt = html.indexOf("Hi Mendy");
-    const cardAt = html.indexOf("LINE ITEMS");
-    expect(greetAt).toBeGreaterThan(-1);
-    expect(cardAt).toBeGreaterThan(greetAt);
+    const reviewAt = html.indexOf("Review and Accept");
+    const billAt = html.indexOf("Bill to");
+    const descAt = html.indexOf("100A upgrade");
+    expect(reviewAt).toBeGreaterThan(-1);
+    expect(billAt).toBeGreaterThan(reviewAt);
+    expect(descAt).toBeGreaterThan(billAt);
   });
 
   it("strips the Aaron test-email dump — one card, no 1 X $, no Line items list", async () => {
@@ -307,18 +309,21 @@ describe("composed estimate email", () => {
       message: dump,
     });
     const html = sent.html;
-    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
-    expect(html).not.toContain("1 X $");
+    expect(html).not.toContain("LINE ITEMS");
+    expect(html).toContain("Review and Accept");
+    expect(html).toContain("1 X $");
     expect(html).not.toContain("Line items:");
     expect((html.match(/laundry-room subpanel/g) || []).length).toBe(1);
     expect(html).toContain("Hi Aaron");
     expect(html).toContain("The PDF is attached");
-    expect(html).toContain("Optional — not in the total");
     expect(html).toContain("$1,490.00");
     expect(html).toContain("$850.00");
     expect(html).toContain("$3,690.00");
-    expect(html).toContain("$3,880.00");
     expect(html).not.toContain("$8,420.00");
+    const billAt = html.indexOf("Bill to");
+    const descAt = html.indexOf("laundry-room subpanel");
+    expect(billAt).toBeGreaterThan(html.indexOf("Review and Accept"));
+    expect(descAt).toBeGreaterThan(billAt);
   });
 
   it("strips estimate 201987 — one card, no 1 X $, no Line items list", async () => {
@@ -354,26 +359,25 @@ describe("composed estimate email", () => {
       message: dump,
     });
     const html = sent.html;
-    expect((html.match(/LINE ITEMS/g) || []).length).toBe(1);
-    expect(html).not.toContain("1 X $");
+    expect(html).not.toContain("LINE ITEMS");
+    expect(html).toContain("Review and Accept");
+    expect(html).toContain("1 X $");
     expect(html).not.toContain("Line items:");
     expect((html.match(/kitchen counter from basement panel/g) || []).length).toBe(1);
     expect(html).toContain("Hi Yakov");
     expect(html).toContain("The PDF is attached");
-    // Levi 2026-10-08: 201987 printed every price twice (green card + QBO dump
-    // under Bill to). Each amount belongs on the card once.
-    expect((html.match(/\$350\.00/g) || []).length).toBe(1);
-    expect((html.match(/\$280\.00/g) || []).length).toBe(1);
-    expect((html.match(/\$850\.00/g) || []).length).toBe(1);
-    expect((html.match(/\$80\.00/g) || []).length).toBe(1);
+    expect((html.match(/Lower existing single box/g) || []).length).toBe(1);
+    expect((html.match(/dishwasher/g) || []).length).toBe(1);
     expect(html).toContain("$1,560.00");
+    const reviewAt = html.indexOf("Review and Accept");
     const billAt = html.indexOf("Bill to");
-    const cardAt = html.indexOf("LINE ITEMS");
-    expect(cardAt).toBeGreaterThan(-1);
-    expect(billAt).toBeGreaterThan(cardAt);
-    expect(html.slice(billAt)).not.toContain("$350.00");
+    const descAt = html.indexOf("Lower existing single box");
+    expect(reviewAt).toBeGreaterThan(-1);
+    expect(billAt).toBeGreaterThan(reviewAt);
+    expect(descAt).toBeGreaterThan(billAt);
+    expect((html.match(/\$350\.00/g) || []).length).toBeGreaterThanOrEqual(1);
+    expect(html.slice(reviewAt, billAt)).not.toContain("Lower existing single box");
     expect(sent.text).not.toContain("Line items:");
-    expect(sent.text).not.toContain("1 X $");
   });
 
   it("omits the generated PDF when includePrimaryPdf is false", async () => {

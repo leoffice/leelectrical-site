@@ -6,22 +6,22 @@ import {
   registerSignature,
   resolveSigner,
 } from "../src/lib/signatureService.js";
-import { DEFAULT_PROFILE, mergeProfile } from "../src/lib/tenantProfile.js";
+import { LE_PROFILE, mergeProfile } from "../src/lib/tenantProfile.js";
 
 const TINY_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 describe("signatureService", () => {
   it("seeds default owner from profile", () => {
-    const owners = ownersFromProfile(DEFAULT_PROFILE);
+    const owners = ownersFromProfile(LE_PROFILE);
     expect(owners.length).toBeGreaterThan(0);
     expect(owners[0].fullName).toBeTruthy();
-    expect(resolveSigner(DEFAULT_PROFILE)?.fullName).toBeTruthy();
+    expect(resolveSigner(LE_PROFILE)?.fullName).toBeTruthy();
   });
 
   it("registers a signature for an owner and applies it", () => {
-    const owners = ownersFromProfile(DEFAULT_PROFILE);
-    const next = registerSignature(DEFAULT_PROFILE, {
+    const owners = ownersFromProfile(LE_PROFILE);
+    const next = registerSignature(LE_PROFILE, {
       ownerId: owners[0].id,
       dataUrl: TINY_PNG,
       label: "Test sig",

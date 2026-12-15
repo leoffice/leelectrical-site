@@ -36,13 +36,17 @@ export const NAV_ITEMS = [
   { to: "/reminders", label: "Reminders", ic: "🔔", primary: true },
   // Company-wide ledger — desktop sidebar + More (not mobile primary; bar is full)
   { to: "/history", label: "History", ic: "📜" },
+  // Helen / Bland call logs (920 + 320) — LE only
+  { to: "/office", label: "Office", ic: "📞", internal: true },
+  // Daily Office Report — LE only (Helen / office loop)
+  { to: "/office-report", label: "Report", ic: "📌", internal: true },
   { to: "/time", label: "Time", ic: "⏱️", module: "crew" },
   { to: "/projects", label: "Requisition", ic: "📋", module: "requisitions" },
   { to: "/company", label: "Company", ic: "📊", module: "reports" },
   { to: "/settings", label: "Settings", ic: "⚙️" },
   { to: "/progress", label: "Build", ic: "⚡", internal: true },
   { to: "/dev", label: "Dev", ic: "🛠️", internal: true },
-  { to: "/archive", label: "Archive", ic: "📦" },
+  // Archive is hidden (Levi 2026-10-12) — not in nav, not in Settings.
 ];
 
 /** Hard ceiling on mobile tabs, enforced by test. See NAV_ITEMS above. */
@@ -58,6 +62,8 @@ export const ROUTE_PATHS = {
   "/today": ["/today"],
   "/reminders": ["/reminders"],
   "/history": ["/history"],
+  "/office": ["/office"],
+  "/office-report": ["/office-report"],
   "/time": ["/time"],
   "/projects": ["/projects", "/projects/:projectId"],
   "/permits": ["/permits"],
@@ -65,11 +71,10 @@ export const ROUTE_PATHS = {
   "/settings": ["/settings"],
   "/progress": ["/progress"],
   "/dev": ["/dev"],
-  "/archive": ["/archive"],
 };
 
 /** Core sub-pages with no nav entry. Always registered. */
-export const CORE_ROUTES = ["/job/:id", "/customer/:key"];
+export const CORE_ROUTES = ["/job/:id", "/customer/:key", "/archive"];
 
 /** Does this tenant have access to this nav entry? */
 export function isNavItemAllowed(item, config) {

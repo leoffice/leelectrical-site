@@ -62,4 +62,15 @@ describe("qboDoc", () => {
     expect(payload.invoiceNo).toBe("251800");
     expect(shipAddrPayload("99 Oak", "")).toEqual({ Line1: "99 Oak" });
   });
+
+  it("fills a blank product name so a deposit line can sync", () => {
+    const payload = buildDocCommandPayload(job, {
+      kind: "invoice",
+      lines: [{ itemName: "", description: "Tesla charger install", qty: 0.5, unitPrice: 650 }],
+      mode: "from_estimate",
+      progressPct: 50,
+    });
+    expect(payload.lines[0].itemName).toBe("General electrical work");
+    expect(payload.lines[0].description).toContain("Tesla");
+  });
 });

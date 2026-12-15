@@ -7,7 +7,7 @@
  * action — never auto-sends.
  */
 
-import { activeTenantConfig } from "./tenantBranding.js";
+import { activeTenantConfig, tenantShortName } from "./tenantBranding.js";
 
 /** True when City/DOB (or Con Ed terminal) has reached signed-off / work complete. */
 export function jobHasWorkCompleteMilestone(job) {
@@ -50,7 +50,7 @@ function greetName(job) {
  */
 export function buildWorkCompleteCustomerEmail(job = {}) {
   const profile = activeTenantConfig().profile || {};
-  const brand = profile.shortName || profile.legalName || "LE Electrical";
+  const brand = tenantShortName() || profile.legalName || profile.companyName || "";
   const website = profile.website || "";
   const first = greetName(job);
   const inv = String(job.invoiceNo || "").trim();

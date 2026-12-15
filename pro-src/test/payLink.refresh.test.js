@@ -73,6 +73,19 @@ const ovDoc = {
         { id: "p1", amount: "$2800", date: "2026-08-09" },
       ],
     },
+    "local-lesches-216grand-s1": {
+      customer: "Dovi Lesches",
+      invoiceNo: "LE-2722",
+      amount: 365,
+      openBalance: 0,
+      paid: true,
+      payments: [{ id: "sola-1", amount: "365", method: "Credit card", date: "2026-09-15" }],
+      permitRenew: {
+        permitNo: "B01029620-S1-EL",
+        placeholderInvoiceNo: "LE-RENEW-B01029620S",
+        paid: true,
+      },
+    },
   },
 };
 
@@ -95,7 +108,9 @@ vi.mock("../../netlify/functions/lib/storage/index.mjs", () => ({
   bindStorageEnv: () => {},
 }));
 
-const handler = (await import("../../netlify/functions/pay-link.mjs")).default;
+const payLinkMod = await import("../../netlify/functions/pay-link.mjs");
+const handler = payLinkMod.default;
+const { makeOutsideViewEntry } = payLinkMod;
 const { refreshedInvoicePayload, loadLiveInvoiceJob } = await import(
   "../../netlify/functions/lib/payLinkRefresh.mjs"
 );
@@ -255,6 +270,35 @@ describe("refresh-on-open", () => {
     expect(body.payload.a).toBe(0);
     expect(body.payload.d).toBe("Paid in full");
     expect(body.payload.p).toBe("$2,800.00");
+    expect(body.payload.pd).toBe(1);
+  });
+
+  it("overlay-only renew invoice refreshes to paid-in-full", async () => {
+    const job = await loadLiveInvoiceJob({
+      invoiceNo: "LE-2722",
+      customer: "Dovi Lesches",
+    });
+    expect(job?.id).toBe("local-lesches-216grand-s1");
+    expect(job?.paid).toBe(true);
+    const byPlaceholder = await loadLiveInvoiceJob({
+      invoiceNo: "LE-RENEW-B01029620S",
+      customer: "Dovi Lesches",
+    });
+    expect(byPlaceholder?.id).toBe("local-lesches-216grand-s1");
+    const fresh = refreshedInvoicePayload(
+      {
+        i: "LE-2722",
+        a: 365,
+        d: "$365.00",
+        c: "Dovi Lesches",
+        k: "i",
+        sl: "blzelectric",
+      },
+      job
+    );
+    expect(fresh.a).toBe(0);
+    expect(fresh.d).toBe("Paid in full");
+    expect(fresh.pd).toBe(1);
   });
 
   it("bare invoice code heals against the live job (unique invoiceNo)", async () => {
@@ -277,5 +321,50 @@ describe("refresh-on-open", () => {
     expect(body.ok).toBe(true);
     expect(body.payload.c).toBe("Goodness and kindness");
     expect(body.payload.d).toBe("$2,300.00");
+  });
+
+  it("makeOutsideViewEntry stamps a customer open for History", () => {
+    const entry = makeOutsideViewEntry({
+      code: "251859-abcd",
+      record: { payload: { i: "251859", c: "Mendel", j: "local-251859", k: "i" } },
+      kind: "invoice",
+    });
+    expect(entry.kind).toBe("view");
+    expect(entry.docKind).toBe("invoice");
+    expect(entry.docNo).toBe("251859");
+    expect(entry.customer).toBe("Mendel");
+    expect(entry.jobId).toBe("local-251859");
+  });
+
+  it("POST op=view records the open on the outside feed", async () => {
+    paylinks.set(
+      "pl-251859-abcd",
+      JSON.stringify({
+        payload: { i: "251859", c: "Mendel", j: "local-251859", k: "i" },
+        createdAt: Date.now(),
+        invoiceNo: "251859",
+      })
+    );
+    const res = await handler(
+      new Request("https://leelectrical.us/.netlify/functions/pay-link", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          op: "view",
+          code: "251859-abcd",
+          kind: "invoice",
+          docNo: "251859",
+          customer: "Mendel",
+          jobId: "local-251859",
+        }),
+      })
+    );
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.viewed).toBe(true);
+    const feedRaw = paylinks.get("outside-v1");
+    const feed = JSON.parse(feedRaw);
+    expect(feed.entries[0].docNo).toBe("251859");
+    expect(feed.entries[0].kind).toBe("view");
   });
 });

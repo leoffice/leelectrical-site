@@ -7,7 +7,7 @@ import {
   resolveDiscountAmount,
 } from "../src/lib/docDiscount.js";
 import { planDocSaveLocal, planDocSaveSync } from "../src/lib/docSync.js";
-import { buildDocCommandPayload } from "../src/lib/qboDoc.js";
+import { buildDocCommandPayload, docIdempotencyKey } from "../src/lib/qboDoc.js";
 import { mapJobToQbDocData } from "../src/lib/jobToQbDoc.js";
 import { buildQbDocPdf } from "../src/lib/qbInvoicePdf.js";
 
@@ -147,6 +147,52 @@ describe("doc save with discount", () => {
     expect(jobPatch.discount).toBe(5000);
     expect(jobPatch.amount).toMatch(/36,?500/);
     expect(jobPatch.openBalance).toBe(4000);
+  });
+
+  it("remaining-balance $1,620 on inv #201762 zeros open and marks paid", () => {
+    const drizin = {
+      ...job,
+      id: "qbo-201762",
+      invoiceNo: "201762",
+      amount: "$118,200",
+      openBalance: "$1,620",
+      invoiceLines: [
+        { itemName: "Installation:Installation", qty: 22, unitPrice: 2500, amount: 55000 },
+        { itemName: "Installation:Installation", qty: 14, unitPrice: 3800, amount: 53200 },
+        { itemName: "Installation:Installation", qty: 10, unitPrice: 1000, amount: 10000 },
+      ],
+      payments: [
+        { amount: 4880 },
+        { amount: 5000 },
+        { amount: 5000 },
+        { amount: 15000 },
+        { amount: 20000 },
+        { amount: 20000 },
+        { amount: 20200 },
+        { amount: 15000 },
+        { amount: 1500 },
+        { amount: 10000 },
+      ],
+    };
+    const { jobPatch, commands } = planDocSaveSync(drizin, {
+      kind: "invoice",
+      mode: "edit",
+      lines: drizin.invoiceLines,
+      serviceAddress: "672 Empire Blvd.",
+      apartment: "",
+      send: false,
+      discountType: "amount",
+      discountValue: "1620",
+    });
+    expect(jobPatch.discount).toBe(1620);
+    expect(jobPatch.amount).toMatch(/116,?580/);
+    expect(jobPatch.openBalance).toBe(0);
+    expect(jobPatch.paid).toBe(true);
+    expect(commands[0].type).toBe("update_invoice");
+    expect(commands[0].payload.discount).toBe(1620);
+    expect(commands[0].idk).toContain(":d1620:");
+    const again = docIdempotencyKey("invoice", drizin.id, drizin.invoiceLines, "edit");
+    expect(again).not.toBe(commands[0].idk);
   });
 
   it("planDocSaveSync puts discount on create_invoice payload", () => {

@@ -25,6 +25,11 @@ export function intakePrefillFromJob(job = {}) {
   const street = addr.split(",")[0] || addr;
   const zip = (addr.match(/\b(\d{5})(?:-\d{4})?\b\s*$/) || [])[1] || "";
   const cityMatch = addr.match(/,\s*([^,]+?)\s*(?:,\s*NY|NY)?\s*\d{5}/i);
+  const answers =
+    job?.paperwork?.coned?.application?.answers ||
+    job?.paperwork?.coned?.answers ||
+    {};
+  const prior = s(answers.priorAccountNumber).replace(/^#/, "");
   return {
     customer: s(job.customer || job.customerName),
     serviceStreet: s(street),
@@ -33,6 +38,7 @@ export function intakePrefillFromJob(job = {}) {
     serviceZip: zip,
     phone: s(job.phone),
     email: s(job.email || job.customerEmail),
+    ...(prior ? { priorAccountNumber: prior } : {}),
   };
 }
 
@@ -142,6 +148,9 @@ export function mapIntakeAnswersToConed(intake = {}, job = {}) {
   if (a.accessOk === false) {
     out.accessContactName = s(a.accessName);
     out.accessContactPhone = s(a.accessPhone);
+  }
+  if (s(a.priorAccountNumber)) {
+    out.priorAccountNumber = s(a.priorAccountNumber).replace(/^#/, "");
   }
   if (s(a.businessName)) out.businessName = s(a.businessName);
   if (a.taxExempt === true) {

@@ -180,6 +180,9 @@ function necComplianceLine(addr) {
 export const LABOR_ONLY_NOTE =
   "Pricing is labor only. Materials are supplied by the customer (or purchased separately) and are not included in this price.";
 
+/** When Levi actually wrote that price covers labor + materials (never invent this). */
+export const PRICE_INCLUDES_BOTH_NOTE = "Price includes labor and materials.";
+
 /** Detect labor-only / materials-by-customer notes in the draft. Never invent L+M. */
 export function extractCommercialNotes(raw) {
   const t = String(raw || "");
@@ -344,6 +347,10 @@ function guessScopeTitle(raw) {
   if (/temporary\s+(?:electric\s+)?service|temp\s+service/i.test(t)) return "temporary electrical service";
   if (/panel\s+upgrade/i.test(t)) return "panel upgrade";
   if (/rewire/i.test(t)) return "rewire";
+  if (/\bdedicated\s+lines?\b|\bdedicated\s+circuits?\b/i.test(t)) return "dedicated circuits";
+  if (/\bremove\b.*\bequipment\b|\bexisting\s+equipment\b/i.test(t) && /\binstall\b|\blines?\b|\bcircuits?\b/i.test(t)) {
+    return "equipment removal and dedicated circuits";
+  }
   return "";
 }
 
@@ -510,8 +517,8 @@ export function polishWorkDescriptionWithAnswers(raw, styleKey = "professional",
 }
 
 function commercialLines(notes) {
-  // Only when Levi wrote labor-only / customer materials — never invent "labor and materials".
-  if (notes.laborAndMaterials) return [];
+  // Keep L+M only when Levi wrote it (as a paragraph, never a bullet). Never invent it.
+  if (notes.laborAndMaterials) return [PRICE_INCLUDES_BOTH_NOTE];
   if (notes.laborOnly || notes.materialsByCustomer) return [LABOR_ONLY_NOTE];
   return [];
 }

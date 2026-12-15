@@ -21,7 +21,7 @@ import { getStore } from "./storage/index.mjs";
 import { OFFICE_EMAIL, applyOfficeBcc } from "./officeCopy.mjs";
 import {
   CONED_REFUND_INSTRUCTIONS,
-  jobHasPartialService,
+  jobNeedsConedRefundEmail,
   withConedRefundInstructions,
 } from "./partialServiceEmail.mjs";
 
@@ -73,8 +73,9 @@ async function storePdfForView(kind, docNumber, pdfBuffer, filename) {
 /**
  * Send invoice/estimate email with a PDF + QBO-style HTML via Resend.
  *
- * PDF source (in order): `pdfB64` — a client-generated qb-pdf PDF (Cloudflare/
- * V8-safe, no pdfkit) — else the server pdfkit generator (legacy; 502s today).
+ * PDF source: `pdfB64` — a client-generated qb-pdf PDF (Cloudflare/V8-safe,
+ * no pdfkit). When the caller sends no PDF, the email still goes out with the
+ * short pay link and no invoice attachment. A present-but-invalid PDF fails.
  *
  * Safety/diagnostics:
  *  - `probe:true`   → returns { hasResendKey, testMode, wouldSendTo, from } and
@@ -159,15 +160,14 @@ export async function sendDocEmail({
 
   if (!parsedList.length && !officeOnly) return { ok: false, reason: "no_recipient" };
 
-  // --- PDF: prefer the client-generated qb-pdf (no server pdfkit) ---
+  // --- PDF: client qb-pdf when the caller has one. No PDF is a link-only send. ---
+  // Server pdfkit cannot run on the Cloudflare isolate. A backend send that has
+  // the pay link and no PDF used to die here as pdf_required (HTTP 502). Send
+  // the branded email anyway. A PDF that was supplied but is not a PDF still fails.
   const docData = mapJobToQbDocData(job, kind);
-  let pdfBuffer = decodePdfB64(pdfB64);
-  if (!pdfBuffer) {
-    // Client-PDF only. Server-side pdfkit generation is gone — it can't run on
-    // Cloudflare's V8 isolate (and pulling docGenerate in would drag pdfkit into
-    // the bundle). The browser always sends the qb-pdf as pdfB64. See the
-    // generate-doc stub for the server-gen story.
-    return { ok: false, reason: pdfB64 ? "bad_client_pdf" : "pdf_required" };
+  const pdfBuffer = decodePdfB64(pdfB64);
+  if (String(pdfB64 || "").trim() && !pdfBuffer) {
+    return { ok: false, reason: "bad_client_pdf" };
   }
 
   const isInvoice = kind === "invoice";
@@ -208,11 +208,11 @@ export async function sendDocEmail({
   if (shortLink) viewLink = shortLink;
 
   let customTop = String(message || "").trim();
-  // Partial-service (Con Ed temporary-bridge) invoice → the refund
-  // instructions MUST ride in the email body. The compose sheet normally
-  // seeds them; this is the resend/edited-message safety net. Email only —
-  // the attached PDF never carries this block.
-  const partialService = isInvoice && jobHasPartialService(job);
+  // Partial Service OR a ConEd service-call item ("8 Coned Service") → the
+  // refund instructions MUST ride in the email body. The compose sheet
+  // normally seeds them; this is the resend/edited-message safety net.
+  // Email only — the attached PDF never carries this block.
+  const partialService = isInvoice && jobNeedsConedRefundEmail(job);
   if (partialService) customTop = withConedRefundInstructions(customTop);
   // Header brand = tenant (company name + logo). Shell = APPROVED STANDARD.
   const brand = resolveEmailBrand({ name: docData.company?.name, logoUrl: docData.company?.logoUrl });
@@ -301,7 +301,7 @@ export async function sendDocEmail({
     return { ok: false, skipped: true, reason: "office_only_guard", ...meta };
   }
 
-  const pdfAttachB64 = pdfBuffer.toString("base64");
+  const pdfAttachB64 = pdfBuffer ? pdfBuffer.toString("base64") : "";
 
   const text =
     `${docWord} ${docData.docNumber} from ${docData.company.name}\n` +
@@ -337,7 +337,7 @@ export async function sendDocEmail({
     html,
     text,
     attachments: [
-      ...(includePrimaryPdf !== false ? [{ filename, content: pdfAttachB64 }] : []),
+      ...(includePrimaryPdf !== false && pdfAttachB64 ? [{ filename, content: pdfAttachB64 }] : []),
       ...normalizeExtraAttachments(extraAttachments, filename),
       leLogoAttachment(),
     ],

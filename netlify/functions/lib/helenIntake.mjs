@@ -59,7 +59,11 @@ export function spokenConfirm({ found, name, address, callerId, byName } = {}) {
   const who = isPlaceholderName(name) ? "" : String(name || "").trim();
   const place = shortAddress(address);
   // Name first. Never use the house number as the identity ("homeowner at 189").
-  if (!who) return "";
+  if (!who) {
+    return place
+      ? `May I have your name? Are you calling regarding ${place}, or is this a new service?`
+      : "May I have your name?";
+  }
   const bits = [];
   if (byName && spokenId) bits.push(`I see from your caller ID.`);
   bits.push(`Am I talking to ${who}?`);
@@ -251,8 +255,8 @@ export function dialWasMiss({ status, durationSec, answeredBy } = {}) {
   const by = String(answeredBy || "").toLowerCase();
   if (by.startsWith("machine") || by === "fax") return true;
   if (["busy", "no-answer", "failed", "canceled", "machine", "timeout"].includes(st)) return true;
-  const dur = Number(durationSec) || 0;
-  if (st === "completed" && dur > 0 && dur < 18) return true;
+  // Do not treat short "completed" as a miss. 22:57 Levi answered (4s) and
+  // duration<18 bounced him back to Helen. Voicemail vs pickup is not duration.
   return false;
 }
 
@@ -272,11 +276,9 @@ export function spokenOrdinal(n) {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export function spokenDay(ymd, todayYmd) {
-  const day = Number(String(ymd).split("-")[2]);
-  const ord = spokenOrdinal(day);
-  if (ymd === todayYmd) return `today, the ${ord}`;
-  if (ymd === ymdAddDays(todayYmd, 1)) return `tomorrow, the ${ord}`;
-  return `${WEEKDAYS[weekdayOfYmd(ymd)]}, the ${ord}`;
+  if (ymd === todayYmd) return "today";
+  if (ymd === ymdAddDays(todayYmd, 1)) return "tomorrow";
+  return WEEKDAYS[weekdayOfYmd(ymd)];
 }
 
 const MGMT_RE =
@@ -370,7 +372,7 @@ export function publicAppointment(ev) {
 
 /**
  * Group free 1-hour starts into windows, and name booked gaps.
- * Example: 1pm booked → "I have hours for tomorrow, the 16th. I have an appointment. I can set an appointment between 9:30 and 12, or between 2 and 5."
+ * Example: 1pm booked → "I have hours for tomorrow. I have an appointment. I can set an appointment between 9 and 12, or between 2 and 5."
  */
 export function openWindows({
   events = [],
@@ -561,6 +563,7 @@ export function sanitizeApt(apt) {
   if (!s) return "";
   if (/^\d{1,2}:\d{2}$/.test(s)) return "";
   if (/^(am|pm)$/i.test(s)) return "";
+  if (/^\d{5}(-\d{4})?$/.test(s)) return "";
   return s;
 }
 

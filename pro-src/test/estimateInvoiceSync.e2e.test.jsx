@@ -66,10 +66,9 @@ describe("estimate ↔ invoice sync — e2e", () => {
     expect(estCmd.payload.serviceAddress).toBe("200 New Address");
     expect(invCmd.payload.invoiceNo).toBe("251955");
 
-    await waitFor(() => {
-      expect(within(tabs).getByTestId("tab-estimate")).toHaveClass("bg-amber-50");
-      expect(within(tabs).getByTestId("tab-invoice")).toHaveClass("bg-amber-50");
-    });
+    // Levi 2026-10-09: queued QuickBooks sync must not turn Est/Inv amber.
+    expect(within(tabs).getByTestId("tab-estimate")).not.toHaveClass("bg-amber-50");
+    expect(within(tabs).getByTestId("tab-invoice")).not.toHaveClass("bg-amber-50");
 
     for (const c of srv.state.commands) {
       if (c.type === "update_invoice" || c.type === "update_estimate") c.status = "done";
@@ -106,10 +105,8 @@ describe("estimate ↔ invoice sync — e2e", () => {
     expect(srv.enqueued("update_estimate")[0].payload.serviceAddress).toBe("88 Side St");
     expect(srv.enqueued("update_invoice")[0].payload.serviceAddress).toBe("88 Side St");
 
-    await waitFor(() => {
-      expect(within(tabs).getByTestId("tab-estimate")).toHaveClass("bg-amber-50");
-      expect(within(tabs).getByTestId("tab-invoice")).toHaveClass("bg-amber-50");
-    });
+    expect(within(tabs).getByTestId("tab-estimate")).not.toHaveClass("bg-amber-50");
+    expect(within(tabs).getByTestId("tab-invoice")).not.toHaveClass("bg-amber-50");
   }, 20000);
 
   it("paperwork Invoiced step offers Edit invoice when invoice exists", async () => {

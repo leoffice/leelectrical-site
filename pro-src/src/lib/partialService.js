@@ -117,6 +117,41 @@ export function jobHasPartialService(job) {
 }
 
 /**
+ * Catalog family "8 Coned Service" (and any "Coned Service" / "Con Edison
+ * Service" product). Levi 2026-10-21: a job that is a ConEd item must carry
+ * the refund instructions in the customer email, not only Partial Service.
+ * Match the product name only — a description that merely mentions Con Edison
+ * (permit filing, etc.) is not a ConEd item.
+ */
+const CONED_ITEM_RE = /(?:^|\b)(?:8\s*)?coned(?:ison)?\s*service\b/i;
+
+export function isConedServiceItem(name) {
+  return CONED_ITEM_RE.test(String(name || ""));
+}
+
+function lineIsConedServiceItem(ln) {
+  if (!ln || typeof ln !== "object") return false;
+  return (
+    isConedServiceItem(ln.itemName) ||
+    isConedServiceItem(ln.item) ||
+    isConedServiceItem(ln.name)
+  );
+}
+
+export function jobHasConedServiceItem(job) {
+  if (!job || typeof job !== "object") return false;
+  const lines = []
+    .concat(Array.isArray(job.invoiceLines) ? job.invoiceLines : [])
+    .concat(Array.isArray(job.items) ? job.items : []);
+  return lines.some(lineIsConedServiceItem);
+}
+
+/** Invoice email should self-populate the Con Ed refund instructions. */
+export function jobNeedsConedRefundEmail(job) {
+  return jobHasPartialService(job) || jobHasConedServiceItem(job);
+}
+
+/**
  * The Con Ed refund block — VERBATIM from prior sent partial-service invoices
  * (#251839, #251797). Email body only; never printed on the invoice PDF.
  */

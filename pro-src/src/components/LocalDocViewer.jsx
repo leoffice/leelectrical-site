@@ -14,6 +14,7 @@ import {
   sharePdfBlob,
 } from "../lib/pdfOpen.js";
 import { lockBodyScroll } from "../lib/scrollLock.js";
+import DocPaperPreview from "./DocPaperPreview.jsx";
 
 /**
  * @param {{
@@ -21,10 +22,11 @@ import { lockBodyScroll } from "../lib/scrollLock.js";
  *   url?: string,
  *   title?: string,
  *   filename?: string,
+ *   paper?: { kind?: string, data?: object } | null,
  *   onClose: () => void,
  * }} props
  */
-export default function LocalDocViewer({ blob, url, title = "Document", filename = "document.pdf", onClose }) {
+export default function LocalDocViewer({ blob, url, title = "Document", filename = "document.pdf", paper = null, onClose }) {
   const [shareBusy, setShareBusy] = useState(false);
   const [shareNote, setShareNote] = useState("");
   const [inlineOk] = useState(() => pdfInlinePreviewSupported());
@@ -84,8 +86,24 @@ export default function LocalDocViewer({ blob, url, title = "Document", filename
       setOpenNote("Couldn’t open this file — try Download or Share.");
       return;
     }
-    setOpenNote("Opening on your device… if nothing appears, tap Download or Share.");
+    setOpenNote(
+      result === "tab"
+        ? "Opened in a new tab — if the browser downloaded it instead, use the on-screen preview."
+        : "Opening on your device… if nothing appears, tap Download or Share."
+    );
   };
+
+  const onPrint = () => {
+    if (typeof window !== "undefined") window.print();
+  };
+
+  const showPaper = !!(paper && paper.data);
+  const paperScale = useMemo(() => {
+    if (!showPaper || typeof window === "undefined") return 1;
+    const width = window.innerWidth || 360;
+    return Math.min(1, Math.max(0.34, (width - 12) / 816));
+  }, [showPaper]);
+
 
   const onShare = async () => {
     if (shareBusy) return;
@@ -125,11 +143,21 @@ export default function LocalDocViewer({ blob, url, title = "Document", filename
       aria-modal="true"
       aria-label={title}
       data-testid="local-doc-viewer"
-      data-inline-pdf={inlineOk ? "1" : "0"}
+      data-inline-pdf={showPaper ? "html" : inlineOk ? "1" : "0"}
       data-portaled="1"
     >
-      <header className="flex items-center gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 bg-slate-900 border-b border-slate-700 shrink-0">
+      <header className="flex items-center gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 bg-slate-900 border-b border-slate-700 shrink-0 print:hidden">
         <h2 className="flex-1 min-w-0 font-extrabold text-white text-sm truncate px-1">{title}</h2>
+        {showPaper ? (
+          <button
+            type="button"
+            className="shrink-0 rounded-full bg-slate-800 text-white text-xs font-bold px-3 py-2 active:bg-slate-700"
+            onClick={onPrint}
+            data-testid="local-doc-print"
+          >
+            Print
+          </button>
+        ) : null}
         <button
           type="button"
           className="shrink-0 rounded-full bg-slate-800 text-white text-xs font-bold px-3 py-2 active:bg-slate-700"
@@ -167,8 +195,22 @@ export default function LocalDocViewer({ blob, url, title = "Document", filename
           {openNote}
         </p>
       ) : null}
-      <div className="flex-1 min-h-0 bg-slate-200 relative">
-        {inlineOk && src ? (
+      <div className="flex-1 min-h-0 bg-slate-200 relative overflow-auto print:bg-white print:overflow-visible">
+        {showPaper ? (
+          <div className="min-h-full" data-testid="local-doc-paper-fit">
+            <div
+              style={{
+                width: `${Math.round(816 * paperScale)}px`,
+                minHeight: `${Math.round(1056 * paperScale)}px`,
+                margin: "8px auto",
+              }}
+            >
+              <div style={{ transform: `scale(${paperScale})`, transformOrigin: "top left", width: "8.5in" }}>
+                <DocPaperPreview paper={paper} />
+              </div>
+            </div>
+          </div>
+        ) : inlineOk && src ? (
           <>
             <iframe
               title={title}
@@ -177,7 +219,7 @@ export default function LocalDocViewer({ blob, url, title = "Document", filename
               data-testid="local-doc-frame"
             />
             {/* Desktop escape hatch — same center View as phone when iframe is blank/cut off */}
-            <div className="absolute bottom-4 left-0 right-0 flex justify-center pointer-events-none px-4">
+            <div className="absolute bottom-4 left-0 right-0 flex justify-center pointer-events-none px-4 print:hidden">
               <button
                 type="button"
                 className="pointer-events-auto btn !py-2.5 px-6 bg-slate-900/90 text-white font-bold text-sm rounded-full shadow-lg"
@@ -218,11 +260,20 @@ export default function LocalDocViewer({ blob, url, title = "Document", filename
           </div>
         )}
       </div>
-      <div className="shrink-0 flex gap-2 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-700">
+      <div className="shrink-0 flex gap-2 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-700 print:hidden">
         <button type="button" className="btn flex-1 !py-3 bg-slate-800 text-white font-semibold" onClick={onClose}>
           Close
         </button>
-        {!inlineOk ? (
+        {showPaper ? (
+          <button
+            type="button"
+            className="btn flex-1 !py-3 bg-brand text-white font-semibold"
+            onClick={onPrint}
+            data-testid="local-doc-print-footer"
+          >
+            Print
+          </button>
+        ) : !inlineOk ? (
           <button
             type="button"
             className="btn flex-1 !py-3 bg-brand text-white font-semibold"

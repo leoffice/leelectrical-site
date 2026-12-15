@@ -14,7 +14,10 @@ import {
   sendEmailDiffersFromCustomer,
 } from "../lib/sendDocConfirm.js";
 import DocEmailComposeSheet from "./DocEmailComposeSheet.jsx";
+import LocalDocViewer from "./LocalDocViewer.jsx";
+import { attachmentPreviewPayload } from "../lib/attachmentPreview.js";
 import { defaultQboItems, filterQboItems } from "../data/qboItems.js";
+import { mergeProductCatalog } from "../lib/productCatalog.js";
 import ServiceAddressField from "./ServiceAddressField.jsx";
 import AddressAutocompleteField from "./AddressAutocompleteField.jsx";
 import { emptyLine, ensureLineRowId, initialLines, lineAmount, linesTotal } from "../lib/qboDoc.js";
@@ -56,6 +59,7 @@ import {
   matchLetterType,
   upsertJobLetterDraft,
 } from "../lib/letterDraft.js";
+import { mergeAttachmentRows, persistLetterPatch } from "../lib/letterJobInfo.js";
 import { buildLetterheadPdfBlobWithPhotos, letterPdfFileName } from "../lib/letterheadPdf.js";
 import { isImageAttachment } from "../lib/letterPhotos.js";
 import {
@@ -1080,6 +1084,8 @@ export default function DocBuilderSheet({
   const [items, setItems] = useState([]);
   const [saving, setSaving] = useState(false);
   const [emailSheet, setEmailSheet] = useState(false);
+  const [viewer, setViewer] = useState(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   // Seed only — the open email sheet owns typing state so keystrokes stay snappy.
   const [sendEmailsSeed, setSendEmailsSeed] = useState(() => job.email || "");
   const [sendMessageSeed, setSendMessageSeed] = useState("");
@@ -1117,13 +1123,26 @@ export default function DocBuilderSheet({
   // Always-current discount for Save (mobile: Save can fire before blur re-render).
   const discountTypeRef = useRef(seedDisc.type);
   const discountValueRef = useRef(seedDisc.value > 0 ? String(seedDisc.value) : "");
-  discountTypeRef.current = discountType;
-  discountValueRef.current = discountValue;
+  const discountDirtyRef = useRef(false);
+  const discountJobIdRef = useRef(job?.id);
+  if (!discountDirtyRef.current) {
+    discountTypeRef.current = discountType;
+    discountValueRef.current = discountValue;
+  }
   // Re-seed when the job or its saved discount changes (re-open after save).
+  // Skip while the user is typing — a jobs poll with empty discount used to
+  // wipe $1,620 remaining-balance credits before Save (inv #201762).
   useEffect(() => {
+    if (job?.id !== discountJobIdRef.current) {
+      discountJobIdRef.current = job?.id;
+      discountDirtyRef.current = false;
+    }
+    if (discountDirtyRef.current) return;
     const d = discountInputFromJob(job);
     setDiscountType(d.type);
     setDiscountValue(d.value > 0 ? String(d.value) : "");
+    discountTypeRef.current = d.type;
+    discountValueRef.current = d.value > 0 ? String(d.value) : "";
   }, [job?.id, job?.discount, job?.discountType, job?.discountPercent, job?.discountValue]);
   // Toggle to mark this invoice/estimate as a change order (CO) — enable or disable anytime.
   const alreadyCo = isChangeOrderJob(job);
@@ -1179,12 +1198,13 @@ export default function DocBuilderSheet({
       // fetches nothing. The tenant's own synced QuickBooks items then
       // replace the seed when they arrive — remote always wins.
       try {
+        const own = mergeProductCatalog(config?.profile?.productItems);
         const seed = await defaultQboItems();
-        if (!cancelled && seed.length) setItems(seed);
-      } catch {}
-      try {
-        const remote = await api.searchItems("");
-        if (!cancelled && remote && remote.length) setItems(remote);
+        if (!cancelled && (own.length || seed.length)) setItems(mergeProductCatalog(own, seed));
+        try {
+          const remote = await api.searchItems("");
+          if (!cancelled && remote && remote.length) setItems(mergeProductCatalog(own, remote));
+        } catch {}
       } catch {}
     })();
     return () => {
@@ -1314,21 +1334,27 @@ export default function DocBuilderSheet({
     async ({ draft, description }) => {
       setLetterQ(null);
       if (!draft) return;
+      const attachKind = kind === "estimate" ? "estimate" : "invoice";
+      const stamped = {
+        ...draft,
+        attachToInvoice: attachKind === "invoice" ? true : !!draft.attachToInvoice,
+        attachToEstimate: attachKind === "estimate" ? true : !!draft.attachToEstimate,
+      };
       setLetterDrafts((prev) => {
         const i = prev.findIndex(
-          (d) => d.id === draft.id || (d.lineIndex === draft.lineIndex && d.typeId === draft.typeId)
+          (d) => d.id === stamped.id || (d.lineIndex === stamped.lineIndex && d.typeId === stamped.typeId)
         );
         if (i >= 0) {
           const next = prev.slice();
-          next[i] = draft;
+          next[i] = stamped;
           return next;
         }
-        return prev.concat([draft]);
+        return prev.concat([stamped]);
       });
       if (description) {
         setLinesTracked((rows) =>
           rows.map((ln, idx) =>
-            idx === draft.lineIndex ? { ...ln, description, letterId: draft.id } : ln
+            idx === stamped.lineIndex ? { ...ln, description, letterId: stamped.id } : ln
           )
         );
       }
@@ -1337,12 +1363,12 @@ export default function DocBuilderSheet({
       // the catalog "Load Letter" item + price ($500 in the LE catalog) when
       // the line has no rate yet — Levi can still change it. Idempotent: the
       // line is updated in place (keyed by lineIndex/letterId), never duplicated.
-      if (draft.typeId === "load_letter") {
+      if (stamped.typeId === "load_letter") {
         const catalogItem =
           items.find((it) => /load\s*letter/i.test(it?.name || "") && it.price != null) || null;
         setLinesTracked((rows) =>
           rows.map((ln, idx) => {
-            if (idx !== draft.lineIndex) return ln;
+            if (idx !== stamped.lineIndex) return ln;
             if (parseAmount(ln.unitPrice) > 0) return ln;
             return {
               ...ln,
@@ -1354,46 +1380,64 @@ export default function DocBuilderSheet({
           })
         );
       }
+      // Persist onto the job immediately so Job Information shows the letter
+      // even if this builder is closed without Save.
+      const jobId = job?.id;
+      if (jobId) {
+        void patchAndSave(jobId, persistLetterPatch(job, { draft: stamped, attachKind })).catch(() => {});
+      }
       try {
         setAttUploading(true);
-        const blob = await buildLetterheadPdfBlobWithPhotos({ draft });
-        const fileName = letterPdfFileName(draft);
+        const blob = await buildLetterheadPdfBlobWithPhotos({ draft: stamped });
+        const fileName = letterPdfFileName(stamped);
         const file = new File([blob], fileName, { type: "application/pdf" });
         const { uploadChatAttachment } = await import("../lib/chatAttach.js");
         const url = await uploadChatAttachment(file);
-        const att = letterAttachmentFromUpload(draft, { url, name: fileName, mime: "application/pdf" });
+        const att = letterAttachmentFromUpload(stamped, { url, name: fileName, mime: "application/pdf" });
+        const photoRows = [];
         setAttachments((rows) => {
-          const filtered = rows.filter((a) => a.letterId !== draft.id);
+          const filtered = rows.filter((a) => a.letterId !== stamped.id);
           return filtered.concat([att]);
         });
-        for (const p of draft.photos || []) {
+        for (const p of stamped.photos || []) {
           if (!p?.url) continue;
+          const photo = {
+            id: p.id || "photo-" + Date.now(),
+            name: p.name || "Letter photo",
+            url: p.url,
+            mime: p.mime || "image/jpeg",
+            attachToEmail: true,
+            letterId: stamped.id,
+          };
+          photoRows.push(photo);
           setAttachments((rows) => {
             if (rows.some((a) => a.url === p.url)) return rows;
-            return rows.concat([
-              {
-                id: p.id || "photo-" + Date.now(),
-                name: p.name || "Letter photo",
-                url: p.url,
-                mime: p.mime || "image/jpeg",
-                attachToEmail: true,
-                letterId: draft.id,
-              },
-            ]);
+            return rows.concat([photo]);
           });
         }
+        if (jobId) {
+          void patchAndSave(
+            jobId,
+            persistLetterPatch(job, {
+              draft: stamped,
+              attachment: att,
+              photoAttachments: photoRows,
+              attachKind,
+            })
+          ).catch(() => {});
+        }
         showToast(
-          draft.status === "approved"
-            ? "Letter approved — will send with the invoice"
-            : "Letter draft saved"
+          stamped.status === "approved"
+            ? "Letter on Job information — attach it to the estimate or invoice there"
+            : "Letter draft saved on Job information"
         );
       } catch (err) {
-        showToast("Letter saved, but PDF attach failed — " + (err?.message || "try preview again"));
+        showToast("Letter saved on Job information, but PDF attach failed — " + (err?.message || "try preview again"));
       } finally {
         setAttUploading(false);
       }
     },
-    [showToast, items]
+    [showToast, items, kind, job, patchAndSave]
   );
 
 
@@ -1502,18 +1546,21 @@ export default function DocBuilderSheet({
     }
   };
 
-  /** Open an attached file in a new tab (image preview or PDF viewer). */
-  const openAttachment = (att) => {
-    const url = String(att?.url || "").trim();
-    if (!url) {
-      showToast("That attachment has no file yet");
-      return;
-    }
+  /** Open an attached file on the page (Windows Chrome downloads a docs URL). */
+  const openAttachment = async (att) => {
+    if (previewBusy) return;
+    setPreviewBusy(true);
     try {
-      const w = window.open(url, "_blank", "noopener,noreferrer");
-      if (!w) showToast("Allow pop-ups to view attachments");
+      const payload = await attachmentPreviewPayload(att);
+      if (payload) {
+        setViewer(payload);
+        return;
+      }
+      showToast("That attachment has no file yet");
     } catch {
       showToast("Couldn't open that file");
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
@@ -1531,7 +1578,7 @@ export default function DocBuilderSheet({
   // saved on the job (estimate / job-info / invoice attach points all write to
   // job.attachments) and letter drafts. Feeds the compose sheet's picker.
   const sendAttachmentOptions = () =>
-    listSendAttachmentOptions({ job, docAttachments: attachments, letterDrafts });
+    listSendAttachmentOptions({ job, docAttachments: attachments, letterDrafts, kind });
 
   /**
    * Job snapshot for the email-body seed. The default body keys off invoice
@@ -1744,7 +1791,7 @@ export default function DocBuilderSheet({
       if (kind === "invoice" && stampedNo) jobPatch._invoiceConfirmed = true;
       if (kind === "estimate" && stampedNo) jobPatch._estimateConfirmed = true;
       if (attachments.length) {
-        jobPatch.attachments = (job.attachments || []).concat(attachments);
+        jobPatch.attachments = mergeAttachmentRows(job.attachments, attachments);
       }
       if (letterDrafts.length) {
         let drafts = job.letterDrafts || [];
@@ -1755,6 +1802,7 @@ export default function DocBuilderSheet({
       // background. The outbox makes the record durable immediately so a
       // failed/interrupted network save can never lose it.
       rememberDocSave(jobId, jobPatch);
+      discountDirtyRef.current = false;
       void patchAndSave(jobId, jobPatch)
         .then(() => confirmDocSave(jobId))
         .catch(() => {});
@@ -1957,7 +2005,7 @@ export default function DocBuilderSheet({
       // did). Without this a Save & Email left no letter on the record, so a
       // later resend from the job card had nothing to attach.
       if (attachments.length) {
-        jobPatch.attachments = (job.attachments || []).concat(attachments);
+        jobPatch.attachments = mergeAttachmentRows(job.attachments, attachments);
       }
       if (letterDrafts.length) {
         let drafts = job.letterDrafts || [];
@@ -1969,6 +2017,7 @@ export default function DocBuilderSheet({
       // Durability is guaranteed by the doc outbox (rememberDocSave below),
       // NOT by making the user wait: sending stays exactly as fast as it was.
       rememberDocSave(jobId, jobPatch);
+      discountDirtyRef.current = false;
       void patchAndSave(jobId, jobPatch)
         .then(() => confirmDocSave(jobId))
         .catch(() => {});
@@ -2077,6 +2126,7 @@ export default function DocBuilderSheet({
                 message: customMsg,
                 subject: opts.subject || "",
                 extraAttachments,
+                includePrimaryPdf: opts.includePrimaryPdf !== false,
               });
             }
           } catch (err) {
@@ -2142,6 +2192,7 @@ export default function DocBuilderSheet({
                   subject: opts.subject || "",
                   attachments: attsForEmail,
                   includeAttachmentsInEmail: attsForEmail.length > 0,
+                  includePrimaryPdf: opts.includePrimaryPdf !== false,
                   job: slimJob,
                   pdfB64: pdfB64 || undefined,
                   filename,
@@ -2166,6 +2217,7 @@ export default function DocBuilderSheet({
                   subject: opts.subject || "",
                   attachments: attsForEmail,
                   includeAttachmentsInEmail: attsForEmail.length > 0,
+                  includePrimaryPdf: opts.includePrimaryPdf !== false,
                   job: slimJob,
                   pdfB64: pdfB64 || undefined,
                   filename,
@@ -2541,6 +2593,7 @@ export default function DocBuilderSheet({
             className="h-9 min-w-[2rem] px-1.5 rounded-lg border border-slate-200 bg-white text-sm font-extrabold text-slate-700"
             onClick={() => {
               // Keep the typed number; only switch unit so 10% vs $10 is intentional.
+              discountDirtyRef.current = true;
               setDiscountType((t) => {
                 const next = t === "percent" ? "amount" : "percent";
                 discountTypeRef.current = next;
@@ -2565,12 +2618,13 @@ export default function DocBuilderSheet({
             value={discountValue}
             onChange={(e) => {
               const v = e.target.value;
+              discountDirtyRef.current = true;
               setDiscountValue(v);
               discountValueRef.current = v;
             }}
-            onBlur={() => {
-              // Commit typed value so Save never races a stale empty string (mobile).
-              discountValueRef.current = discountValue;
+            onBlur={(e) => {
+              // Commit the live input, not possibly-stale React state (mobile Save).
+              discountValueRef.current = e.target.value;
             }}
             placeholder={discountType === "percent" ? "0" : "0"}
             aria-label="Discount value"
@@ -2783,6 +2837,7 @@ export default function DocBuilderSheet({
         <DocEmailComposeSheet
           key={"email-sheet-" + (job.id || "draft") + "-" + kind}
           kind={kind}
+          job={job}
           jobEmail={job.email || ""}
           initialEmail={sendEmailsSeed || job.email || ""}
           initialMessage={
@@ -2805,6 +2860,17 @@ export default function DocBuilderSheet({
             setIncludePayLinkSeed(!!model.includePaymentLink);
             submitSync(true, model);
           }}
+          onAddedFile={(att) => setAttachments((rows) => rows.concat([att]))}
+        />
+      ) : null}
+
+      {viewer ? (
+        <LocalDocViewer
+          blob={viewer.blob || null}
+          url={viewer.url || ""}
+          title={viewer.title || "Document"}
+          filename={viewer.filename || "document.pdf"}
+          onClose={() => setViewer(null)}
         />
       ) : null}
 

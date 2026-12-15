@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useStore } from "../state/store.jsx";
+import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import { useDebouncedPatchField } from "../lib/useDebouncedPatch.js";
 import { productName } from "../lib/tenantBranding.js";
 import {
@@ -44,6 +45,14 @@ import ConnectDocSheet from "../components/ConnectDocSheet.jsx";
 import JobInfoCard from "../components/JobInfoCard.jsx";
 import JobAddressCarousel from "../components/JobAddressCarousel.jsx";
 import StatementSheet from "../components/StatementSheet.jsx";
+import LetterQuestionnaireSheet from "../components/LetterQuestionnaireSheet.jsx";
+import {
+  attachLetterToDocPatch,
+  letterHydratePatch,
+  letterQboAttachPayload,
+  persistLetterPatch,
+} from "../lib/letterJobInfo.js";
+import { jobLetterDrafts } from "../lib/letterDraft.js";
 
 import JobEditSheet from "../components/JobEditSheet.jsx";
 import ServiceUpgradeEstimatorSheet from "../components/ServiceUpgradeEstimatorSheet.jsx";
@@ -69,6 +78,7 @@ import {
   jobsForCustomerKey,
   openBalance,
   paidPct,
+  paymentFaceLabel,
 } from "../lib/customers.js";
 import { touchCustomer } from "../lib/customerRecency.js";
 import { movePayment, normalizePayments } from "../lib/payments.js";
@@ -273,10 +283,15 @@ export default function JobDetail() {
     const missingApps =
       Number(job?.appsReady || 0) > 0 &&
       !(Array.isArray(job?.paperwork?.coned?.completedFiles) && job.paperwork.coned.completedFiles.length);
+    // Letters and files are stripped from the list. Without this, Send only
+    // shows the invoice and the letter never appears as a choice.
+    const missingLetters =
+      !Array.isArray(job?.letterDrafts) || !Array.isArray(job?.attachments);
     const needsHydrate =
       job?._listProjection ||
       missingDate ||
       missingApps ||
+      missingLetters ||
       (!Array.isArray(job?.invoiceLines) && !Array.isArray(job?.estimateLines));
     if (!needsHydrate) {
       hydratedJobRef.current.add(id);
@@ -374,6 +389,7 @@ export default function JobDetail() {
           }
           if (statusChanged) patch.status = st;
         }
+        Object.assign(patch, letterHydratePatch(job, full));
         if (job?._listProjection) patch._listProjection = false;
         if (Object.keys(patch).length) {
           // Silent save — never stage as dirty leave-guard.
@@ -706,6 +722,18 @@ export default function JobDetail() {
   const [listPaneReady, setListPaneReady] = useState(
     () => typeof import.meta !== "undefined" && import.meta.env?.MODE === "test"
   );
+  const [desktopList, setDesktopList] = useState(
+    () => typeof window === "undefined" || window.innerWidth >= 1024
+  );
+  useEffect(() => {
+    const onR = () => setDesktopList(window.innerWidth >= 1024);
+    window.addEventListener("resize", onR);
+    return () => window.removeEventListener("resize", onR);
+  }, []);
+  const openPayMenu = useCallback(() => {
+    holdPromptScansForMs(25_000);
+    setSheet({ kind: "paymenu" });
+  }, []);
   const stepTimer = useRef(null);
   const jobInfoRef = useRef(null);
 
@@ -768,7 +796,7 @@ export default function JobDetail() {
   const returnPayId = sp.get("returnPayId") || "";
   const returnPayJob = sp.get("returnPayJob") || "";
   useEffect(() => {
-    if (openPay && job) setSheet({ kind: "paymenu" });
+    if (openPay && job) openPayMenu();
     if (openPayHist && job) {
       setSheet({ kind: "payhist", editPayId: openPayId || null });
     }
@@ -815,6 +843,54 @@ export default function JobDetail() {
         .filter((c) => String(c.jobId) === String(id))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
     [commands, id]
+  );
+
+  const reviewLetter = useCallback(
+    (row) => {
+      if (row?.draft) {
+        setSheet({ kind: "letterReview", letterId: row.id });
+        return;
+      }
+      if (row?.url) window.open(row.url, "_blank", "noopener,noreferrer");
+    },
+    []
+  );
+
+  const attachLetterToDoc = useCallback(
+    (row, kind) => {
+      if (!row?.id || !id || !job) return;
+      const patch = attachLetterToDocPatch(job, row.id, kind);
+      void patchAndSave(id, patch).catch(() => {});
+      const qbo = letterQboAttachPayload({ ...job, ...patch }, row, kind);
+      if (qbo) {
+        enqueue(qbo.type, id, qbo.payload, "deterministic", qbo.idempotencyKey);
+        showToast(
+          kind === "estimate" ? "Letter attached to the estimate" : "Letter attached to the invoice"
+        );
+        return;
+      }
+      showToast(
+        kind === "estimate"
+          ? "Letter will go with the estimate when you send"
+          : "Letter will go with the invoice when you send"
+      );
+    },
+    [enqueue, id, job, patchAndSave, showToast]
+  );
+
+  const saveReviewedLetter = useCallback(
+    async ({ draft }) => {
+      if (!draft || !id || !job) return;
+      const patch = persistLetterPatch(job, { draft });
+      try {
+        await patchAndSave(id, patch);
+      } catch {
+        /* still close — draft is on the job overlay */
+      }
+      setSheet(null);
+      showToast(draft.status === "approved" ? "Letter approved on this job" : "Letter saved on this job");
+    },
+    [id, job, patchAndSave, showToast]
   );
 
   if (!job) {
@@ -961,7 +1037,8 @@ export default function JobDetail() {
               });
               return;
             }
-            // Invoice / estimate / anything else → Job Information, history collapsed (Levi 2026-08-05).
+            // Invoice / estimate → Job Information. Keep the All tab open
+            // (Levi 2026-10-09). Other tabs still switch when he presses them.
             const targetId = row?.jobId;
             if (targetId && String(targetId) !== String(job.id)) {
               const parts = ["fold=1", "focus=job"];
@@ -971,7 +1048,7 @@ export default function JobDetail() {
               return;
             }
             setJobTxns(false);
-            setShortTxns(false);
+            setShortTxns(true);
             requestAnimationFrame(scrollToJobInfo);
           }}
         />
@@ -999,7 +1076,7 @@ export default function JobDetail() {
             onEditJob={() => setSheet({ kind: "jobedit" })}
             onEstimate={(j) => openDocTab(j, "estimate", setSheet)}
             onInvoice={(j) => openDocTab(j, "invoice", setSheet)}
-            onPayment={() => setSheet({ kind: "paymenu" })}
+            onPayment={openPayMenu}
             onCalendar={(j) => openDocTab(j, "calendar", setSheet)}
             onChangeOrders={() => setShowChangeOrders((v) => !v)}
             changeOrdersActive={showChangeOrders}
@@ -1033,6 +1110,9 @@ export default function JobDetail() {
               });
             }}
             paperTrackOpen={paperTrackOpen}
+            onReviewLetter={reviewLetter}
+            onAttachLetterToInvoice={(row) => attachLetterToDoc(row, "invoice")}
+            onAttachLetterToEstimate={(row) => attachLetterToDoc(row, "estimate")}
           />
         ) : (
           <JobInfoCard
@@ -1050,7 +1130,7 @@ export default function JobDetail() {
             onAddAttachment={() => setSheet({ kind: "attach" })}
             onEstimate={() => openDocTab(job, "estimate", setSheet)}
             onInvoice={() => openDocTab(job, "invoice", setSheet)}
-            onPayment={() => setSheet({ kind: "paymenu" })}
+            onPayment={openPayMenu}
             onCalendar={() => openDocTab(job, "calendar", setSheet)}
             onChangeOrders={() => setShowChangeOrders((v) => !v)}
             changeOrdersActive={showChangeOrders}
@@ -1082,6 +1162,9 @@ export default function JobDetail() {
               });
             }}
             paperTrackOpen={paperTrackOpen}
+            onReviewLetter={reviewLetter}
+            onAttachLetterToInvoice={(row) => attachLetterToDoc(row, "invoice")}
+            onAttachLetterToEstimate={(row) => attachLetterToDoc(row, "estimate")}
           />
         )}
         {/* Takeoff always visible on generator jobs — not buried only under Estimate step */}
@@ -1323,6 +1406,7 @@ export default function JobDetail() {
             <JobTransactionHistory
               job={job}
               customerJobs={customerJobs}
+              tab={jobTxns === true ? "all" : jobTxns || undefined}
               onOpenFull={() => setSheet({ kind: "payhist" })}
               onOpenRow={(row) => {
                 // Payment rows open the payment card (edit / delete / reassign invoice or customer).
@@ -1431,7 +1515,10 @@ export default function JobDetail() {
                           · <span className="text-amber-800">{fmt$(due)} open</span>
                         </>
                       ) : (
-                        <span className="text-emerald-700"> · Paid in full</span>
+                        <span className="text-emerald-700">
+                          {" "}
+                          · {paymentFaceLabel(job) || "Paid in full"}
+                        </span>
                       )}
                     </>
                   ) : due > 0.01 ? (
@@ -2433,6 +2520,7 @@ export default function JobDetail() {
               subject: model.subject,
               emailPolicy: model.emailPolicy,
               attachmentRows: model.attachmentRows,
+              includePrimaryPdf: model.includePrimaryPdf !== false,
             });
             if (result?.ok) {
               try {
@@ -2571,6 +2659,23 @@ export default function JobDetail() {
         />
       )}
       {sheet?.kind === "attach" && <AttachSheet job={job} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "letterReview" && (
+        <LetterQuestionnaireSheet
+          job={job}
+          initialDraft={
+            jobLetterDrafts(job).find((d) => String(d.id) === String(sheet.letterId)) || null
+          }
+          lineIndex={
+            jobLetterDrafts(job).find((d) => String(d.id) === String(sheet.letterId))?.lineIndex || 0
+          }
+          itemName={
+            jobLetterDrafts(job).find((d) => String(d.id) === String(sheet.letterId))?.itemName || ""
+          }
+          hint="Review the letter here. Attach it to the estimate or invoice from Job information."
+          onClose={() => setSheet(null)}
+          onSave={saveReviewedLetter}
+        />
+      )}
       {sheet?.kind === "inspection" && (
         <InspectionSheet
           job={job}
@@ -2730,7 +2835,7 @@ export default function JobDetail() {
   return (
     <div className="lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:gap-5 lg:items-start">
       <div className="hidden lg:block sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto overflow-x-hidden lg-scroll-hidden pr-1" data-testid="list-pane">
-        {listPaneReady ? (
+        {listPaneReady && desktopList ? (
           <Jobs embedded collapseGroups activeJobId={id} />
         ) : (
           <div className="card px-4 py-8 text-center text-xs text-slate-400" data-testid="list-pane-deferred">

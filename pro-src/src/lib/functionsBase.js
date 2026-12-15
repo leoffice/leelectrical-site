@@ -13,7 +13,7 @@ function isLocalHost(host) {
 }
 
 /**
- * Base URL for /.netlify/functions API calls.
+ * Base URL for app API calls.
  *
  * Every CF Pages DEPLOYMENT — the apex, www, AND each *.pages.dev preview —
  * bundles and serves its own Pages Functions at the same origin. So we prefer

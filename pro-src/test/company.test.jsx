@@ -19,6 +19,12 @@ describe("Company dashboard", () => {
     // Batch 2 renamed the heading from "Company Dashboard" to "Reports" — the
     // tenant-facing name for this surface, and what §1b of the plan calls it.
     expect(screen.getByText("Reports")).toBeInTheDocument();
+    const privatePage = screen.getByTestId("private-page-link");
+    expect(privatePage).toHaveAttribute(
+      "href",
+      "https://cursor.com/canvas/store-bde56e17-5735-437d-bcc9-d7d6f8dba9ca/f68380b2-d852-4684-8284-51bfe01bb26b"
+    );
+    expect(privatePage).toHaveAttribute("target", "_blank");
     expect(screen.getByText("Estimates submitted")).toBeInTheDocument();
     expect(screen.getAllByText("Money collected").length).toBeGreaterThan(0);
   });

@@ -281,7 +281,9 @@ export function changeOrderJobPatch(sourceJob, kind = "invoice", allJobs = []) {
 /** Title patch after doc save / QB confirm. */
 export function briefTitlePatch(job, kind) {
   const lines = kind === "estimate" ? job.estimateLines : job.invoiceLines;
-  const total = linesTotal(lines) || parseAmountSafe(job.amount);
+  // Prefer the saved invoice/estimate face so a lowered amount is not stuck
+  // in the title from old line totals (LE-2717 $7,750 vs $6,800).
+  const total = parseAmountSafe(job.amount) || linesTotal(lines);
   const title = briefJobTitleFromDoc(lines, total);
   const co =
     job.changeOrder && job.changeOrderLabel

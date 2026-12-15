@@ -37,6 +37,19 @@ describe("agent key gate", () => {
     expect(agentKeyDenyResponse("junk", "").status).toBe(401);
   });
 
+  it("classifies office read/write and read-only keys", async () => {
+    const { classifyPresentedAgentKey } = await import("../../netlify/functions/lib/agentKeyGate.mjs");
+    const opts = { fleet: "fleet-secret", writeKeys: ["office-rw"], readOnly: ["office-ro"] };
+    expect(classifyPresentedAgentKey(null, opts)).toBe("absent");
+    expect(classifyPresentedAgentKey("fleet-secret", opts)).toBe("fleet");
+    expect(classifyPresentedAgentKey("office-rw", opts)).toBe("office");
+    expect(classifyPresentedAgentKey("office-rw", { ...opts, method: "POST" })).toBe("office");
+    expect(classifyPresentedAgentKey("office-ro", { ...opts, method: "GET" })).toBe("office");
+    expect(classifyPresentedAgentKey("office-ro", { ...opts, method: "POST" })).toBe("deny");
+    expect(classifyPresentedAgentKey("junk-not-a-real-key", opts)).toBe("deny");
+    expect(classifyPresentedAgentKey("office-rw", { fleet: "", writeKeys: [""], readOnly: [""] })).toBe("deny");
+  });
+
   it("allows the real key only", () => {
     expect(agentKeyAllowed(SECRET, SECRET)).toBe(true);
     expect(agentKeyDenyResponse(SECRET, SECRET)).toBe(null);

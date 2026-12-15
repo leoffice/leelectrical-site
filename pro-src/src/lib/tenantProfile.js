@@ -1,21 +1,19 @@
+import { normalizeProductItems } from "./productCatalog.js";
+
 /**
- * Default company profile + feature toggles for LE Pro Settings / white-label.
+ * Company profile + feature toggles for LE Pro Settings / white-label.
  *
- * NOTE ON THE VALUES BELOW: these are the LE Electrical tenant's seed, not
- * generic defaults. They are deliberately byte-identical to the literals that
- * used to be hard-coded in invoicePdf.js / jobToQbDoc.js / requisitionData.js
- * so that routing those call sites through tenant_config produces exactly the
- * same invoice, estimate and requisition output as before.
+ * Two seeds:
+ *   - DEFAULT_PROFILE — unbranded empty shape for a new tenant. Never BLZ.
+ *   - LE_PROFILE — LE Electrical flagship values, byte-identical to the
+ *     literals that used to live in invoicePdf.js / jobToQbDoc.js so the
+ *     LE instance still prints the same invoices, estimates, requisitions.
  *
- * Where a call site historically used DIFFERENT wording (the requisition
- * billing block names the contractor "Martin Dorkin" with a Suite 297
- * address; the four copies of the payment-instruction text had drifted),
- * that variant is preserved as its own field rather than collapsed onto the
- * shared one. Unifying them changes customer-facing documents and belongs
- * in its own reviewable change, not in the config plumbing.
+ * mergeProfile fills gaps from DEFAULT_PROFILE (empty), not LE_PROFILE.
+ * The flagship gets LE_PROFILE only via LE_TENANT_SEED in tenantConfig.js.
  */
 
-export const DEFAULT_PROFILE = {
+export const LE_PROFILE = {
   companyName: "BLZ Electric Inc.",
   license: "Lic #11212",
   street: "383 Kingston Ave",
@@ -131,6 +129,65 @@ export const DEFAULT_PROFILE = {
     email: "LE@LEelectrical.US",
     signerName: "Martin Dorkin",
   },
+  productItems: [],
+};
+
+/** Unbranded profile for a brand-new tenant — same keys, no LE identity. */
+export const DEFAULT_PROFILE = {
+  companyName: "",
+  license: "",
+  street: "",
+  cityStateZip: "",
+  phone: "",
+  email: "",
+  brandColor: "#2d8a3e",
+  logoDataUrl: "",
+  paymentMethods: {
+    card: true,
+    ach: true,
+    zelle: true,
+    check: true,
+    venmo: false,
+    cashapp: false,
+  },
+  zelleInstructions: "",
+  zelleHandle: "",
+  venmoHandle: "",
+  cashAppHandle: "",
+  checkInstructions: "",
+  payLinkBase: "",
+  emailFrom: "",
+  defaultTerms: "Net 30",
+  taxRate: 0,
+  invoiceStart: "",
+  estimateStart: "",
+  calendarAccount: "",
+  gdriveFolderId: "",
+  letterSignatureMode: "company",
+  docSourceOfTruth: "lepro",
+  shortName: "",
+  website: "",
+  tagline: "",
+  officeEmail: "",
+  depositBanks: [],
+  companyNameVariants: [],
+  county: "",
+  state: "",
+  ein: "",
+  dosId: "",
+  defaultSignerName: "",
+  defaultSignerTitle: "President",
+  owners: [],
+  signatures: [],
+  requisition: {
+    companyName: "",
+    addressLines: [],
+    phone: "",
+    email: "",
+    signerName: "",
+  },
+  /** Tenant-owned products & services (Settings → Products). Empty for a new company. */
+  productItems: [],
 };
 
 export const DEFAULT_FEATURES = {
@@ -162,6 +219,35 @@ export const DEFAULT_FEATURES = {
   /** Paid AI assistant (chat bubble + future Chats tab). Off for new tenants until licensed. */
   aiAssistant: true,
   speechToText: true,
+};
+
+/**
+ * White-label starter (Levi 2026-10-12): customers, product items, calendar,
+ * reminders, history, company stats, pay methods. Permits / QB / crew /
+ * requisitions / AI / sub-companies stay off until the tenant turns them on.
+ * LE keeps DEFAULT_FEATURES via internal:true.
+ */
+export const STARTER_FEATURES = {
+  requisitions: false,
+  timeTracking: false,
+  changeOrders: true,
+  estimates: true,
+  statements: true,
+  letterhead: true,
+  quickbooks: false,
+  quickbooksDocs: false,
+  quickbooksInvoices: false,
+  quickbooksEstimates: false,
+  calendar: true,
+  reminders: true,
+  progressDashboard: true,
+  subCompanies: false,
+  paymentCard: true,
+  paymentZelle: true,
+  paymentCheck: true,
+  aiFeatures: false,
+  aiAssistant: false,
+  speechToText: false,
 };
 
 /** Labels for Settings UI — keep in sync with DEFAULT_FEATURES keys. */
@@ -209,14 +295,13 @@ export const FEATURE_GROUPS = [
     id: "operations",
     title: "Operations",
     hint: "Day-to-day job tools",
-    keys: ["timeTracking", "calendar", "reminders", "progressDashboard", "subCompanies"],
+    // Calendar account + reminders live under Settings → Calendar (the real
+    // controls). These keys were duplicate on/off switches that did not hide
+    // the Calendar or Reminders tabs.
+    keys: ["timeTracking", "progressDashboard", "subCompanies"],
   },
-  {
-    id: "payments",
-    title: "Payments",
-    hint: "How customers can pay",
-    keys: ["paymentCard", "paymentZelle", "paymentCheck"],
-  },
+  // Payment methods live under Settings → Payments (handles + pay-page). The
+  // old paymentCard/Zelle/Check feature switches duplicated that list.
   {
     id: "ai",
     title: "AI features",
@@ -235,7 +320,7 @@ function requisitionFromCompany(p) {
     addressLines: [p.street, p.cityStateZip].filter(Boolean),
     phone: p.phone || "",
     email: p.email || "",
-    signerName: DEFAULT_PROFILE.requisition.signerName,
+    signerName: p.defaultSignerName || "",
   };
 }
 
@@ -253,8 +338,8 @@ export function mergeProfile(raw) {
   const rawReq = inputHadReq && r.requisition && typeof r.requisition === "object" ? r.requisition : null;
   const companyAddressLines = [p.street, p.cityStateZip].filter(Boolean);
   const companyCustom =
-    (r.companyName && r.companyName !== DEFAULT_PROFILE.companyName) ||
-    (r.email && String(r.email).toLowerCase() !== String(DEFAULT_PROFILE.email).toLowerCase());
+    (r.companyName && r.companyName !== LE_PROFILE.companyName) ||
+    (r.email && String(r.email).toLowerCase() !== String(LE_PROFILE.email).toLowerCase());
 
   if (rawReq) {
     // Explicit requisition (LE seed or tenant override). Missing email/phone
@@ -321,7 +406,7 @@ export function mergeProfile(raw) {
     : [];
   if (!Array.isArray(p.companyNameVariants)) p.companyNameVariants = [...(DEFAULT_PROFILE.companyNameVariants || [])];
   if (!p.county) p.county = DEFAULT_PROFILE.county || "";
-  if (!p.state) p.state = DEFAULT_PROFILE.state || "NY";
+  if (!p.state) p.state = DEFAULT_PROFILE.state || "";
   if (p.ein == null) p.ein = DEFAULT_PROFILE.ein || "";
   if (p.dosId == null) p.dosId = DEFAULT_PROFILE.dosId || "";
   if (!p.defaultSignerName) p.defaultSignerName = DEFAULT_PROFILE.defaultSignerName || "";
@@ -335,6 +420,7 @@ export function mergeProfile(raw) {
   p.zelleHandle = String(p.zelleHandle || "").trim();
   p.venmoHandle = String(p.venmoHandle || "").trim();
   p.cashAppHandle = String(p.cashAppHandle || "").trim();
+  p.productItems = normalizeProductItems(p.productItems);
   return p;
 }
 
@@ -369,9 +455,10 @@ export function depositBanksFromProfile(profile) {
   return normalizeDepositBanks(mergeProfile(profile).depositBanks);
 }
 
-export function mergeFeatures(raw) {
+export function mergeFeatures(raw, { starter = false } = {}) {
   const r = raw && typeof raw === "object" ? raw : {};
-  const merged = { ...DEFAULT_FEATURES, ...r };
+  const base = starter ? STARTER_FEATURES : DEFAULT_FEATURES;
+  const merged = { ...base, ...r };
   // Configs written before invoices/estimates became separate send switches
   // carry only the `quickbooksDocs` umbrella — seed both kinds from it so an
   // existing tenant keeps sending exactly what it sent before.
@@ -382,6 +469,11 @@ export function mergeFeatures(raw) {
     merged.quickbooksEstimates = merged.quickbooksDocs !== false;
   }
   return merged;
+}
+
+/** Feature map for this tenant. New companies get the starter pack; LE stays full. */
+export function featuresForTenant({ internal = false, raw } = {}) {
+  return mergeFeatures(raw, { starter: internal !== true });
 }
 
 /** COMPANY-shaped object used by invoice/estimate PDF builders. */

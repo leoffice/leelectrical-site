@@ -64,6 +64,8 @@ const DataCtx = createContext(null);
 const EditCtx = createContext(null);
 /** Toast only — a flash message must NOT invalidate DataCtx (Jobs, chat, prompts). */
 const ToastCtx = createContext(null);
+/** Add/Payment sheet — must NOT invalidate DataCtx or the ~4k-row board re-renders (15s longtask). */
+const NewJobCtx = createContext(null);
 const DRAFT_KEY = "lepro_draft_v1";
 
 // Background polls fire every 8–60s. When the fetched snapshot is byte-for-byte
@@ -159,6 +161,9 @@ export function StoreProvider({ children }) {
   const jobsCountRef = useRef(0);
   jobsCountRef.current = jobs.length;
   const syncAnimRef = useRef({ iv: null, resolve: null });
+  useEffect(() => {
+    if (typeof window !== "undefined") window.__leJobsN = jobs.length;
+  }, [jobs.length]);
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -1735,7 +1740,6 @@ export function StoreProvider({ children }) {
       // toast lives in ToastCtx — flash messages must not re-render the tree
       docConfirm,
       showDocConfirm,
-      newJob,
       setNewJob,
       chatOpen,
       setChatOpen,
@@ -1800,7 +1804,6 @@ export function StoreProvider({ children }) {
       error,
       docConfirm,
       showDocConfirm,
-      newJob,
       chatOpen,
       chatUnread,
       toggleChat,
@@ -1837,6 +1840,7 @@ export function StoreProvider({ children }) {
   );
 
   const toastValue = useMemo(() => ({ toast }), [toast]);
+  const newJobValue = useMemo(() => ({ newJob, setNewJob }), [newJob]);
 
   const editValue = useMemo(
     () => ({
@@ -1877,7 +1881,9 @@ export function StoreProvider({ children }) {
   return (
     <DataCtx.Provider value={dataValue}>
       <EditCtx.Provider value={editValue}>
-        <ToastCtx.Provider value={toastValue}>{children}</ToastCtx.Provider>
+        <NewJobCtx.Provider value={newJobValue}>
+          <ToastCtx.Provider value={toastValue}>{children}</ToastCtx.Provider>
+        </NewJobCtx.Provider>
       </EditCtx.Provider>
     </DataCtx.Provider>
   );
@@ -1904,11 +1910,19 @@ export function useStoreToast() {
   return v;
 }
 
+/** Add/Payment sheet only — opening Add must not re-render the Customers board. */
+export function useNewJob() {
+  const v = useContext(NewJobCtx);
+  if (!v) throw new Error("useNewJob outside StoreProvider");
+  return v;
+}
+
 /** Full store (data + edits). Re-renders on either side — prefer the split hooks in shell widgets. */
 export function useStore() {
   const data = useContext(DataCtx);
   const edit = useContext(EditCtx);
-  if (!data || !edit) throw new Error("useStore outside StoreProvider");
+  const newJob = useContext(NewJobCtx);
+  if (!data || !edit || !newJob) throw new Error("useStore outside StoreProvider");
   // Toast intentionally NOT folded in: a flash message must never re-render
   // the ~70 full-store consumers (perf audit #2, 2026-08-11). Read toast via
   // useStoreToast (ToastHost is the only real consumer).
@@ -1917,9 +1931,10 @@ export function useStore() {
     () => ({
       ...data,
       ...edit,
+      ...newJob,
       jobs: edit.jobs,
       rawJobs: edit.rawJobs,
     }),
-    [data, edit]
+    [data, edit, newJob]
   );
 }

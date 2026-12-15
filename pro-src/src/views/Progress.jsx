@@ -1,4 +1,4 @@
-// Dev Progress — infographic dashboard (approved mockup). Data from /.netlify/functions/progress.
+// Dev Progress — infographic dashboard (approved mockup). Data from the progress app API.
 import React, { useCallback, useEffect, useState } from "react";
 
 import { fetchProgress, fmtUpdated } from "../lib/progressDashboard.js";

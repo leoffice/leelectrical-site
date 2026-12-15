@@ -58,18 +58,20 @@ export const CHECK_VISION_PROMPT = `You are reading a paper check or mobile chec
 Extract these fields carefully and return ONLY valid JSON (no markdown):
 {
   "amount": <number USD, no $ sign — REQUIRED when the $ box or written amount is visible. Read the numeric amount box on the RIGHT first (ignore trailing *** or ** fillers — "$450.00***" → 450). Only use the written-out words line if the box is unreadable. Never leave amount null when any dollar figure is visible on the check>,
-  "checkNumber": <printed check number as digits only — upper-right of the check AND/OR the MICR check-number field at the bottom (leftmost MICR group). Do NOT put invoice numbers here>,
+  "checkNumber": <printed check number as digits only — upper-right of the check AND/OR the MICR check-number field at the bottom (leftmost MICR group). Do NOT put invoice numbers here. Do NOT use the rightmost MICR account digits as checkNumber>,
   "routingNumber": <9-digit ABA routing from the MICR line (between transit symbols ⑆…⑆). Digits only. Required when MICR is readable for ACH deposit processing>,
   "accountNumber": <bank account number from the MICR line (usually after routing, before or after check#). Digits only. Do NOT invent. null if unreadable>,
-  "date": <YYYY-MM-DD from the DATE line on the check (usually top-right). Convert "Month DD, YYYY" or MM/DD/YY or MM/DD/YYYY to YYYY-MM-DD>,
+  "date": <YYYY-MM-DD from the DATE line on the check (usually top-right). Convert "Month DD, YYYY" or MM/DD/YY or MM/DD/YYYY to YYYY-MM-DD. Do NOT invent today's date if the date line is unreadable — use null>,
   "memo": <memo / For: line text exactly as written, or null>,
   "payee": <"Pay to the order of" name — usually the business being paid (e.g. BLZ Electric Inc.)>,
-  "payer": <name of the person/company who wrote the check — usually printed top-left under/near the address block, or the account-holder name. NOT the payee>,
+  "payer": <name of the person/company who wrote the check — usually printed top-left under/near the address block, or the account-holder name. NOT the payee. NEVER invent a payer from memory or from LE's customer list>,
   "invoiceNumber": <invoice or job number if present. Rules: (1) if memo/anywhere says Inv/Invoice/# then use those digits; (2) if memo or "For:" line is just a bare number (no English word like "check"/"acct"), treat that number as the invoice number; (3) digits only, typically 4–7 digits. Else null>,
   "confidence": <"high" or "low">
 }
 If a field is missing or unreadable use null.
 Critical: amount is the #1 field — never skip a readable $ box. Also get date + checkNumber whenever visible. payer helps match the customer. invoiceNumber matches the right invoice — prefer a bare memo/"For:" number as invoice, not as check number.
+ANTI-HALLUCINATION: payer must be the printed top-left name on THIS check. Never output deposit-bank names (Martin Dorkin, Wells Fargo, Chase) or unrelated LE customers as payer. If you cannot read the top-left name, set payer null and confidence low.
+REJECT APP UI: if the image is an LE Pro / phone app payment form (fields like Amount paid, Reference, Deposit to, Autofill, Record payment) and NOT a photo of a paper check, return all fields null with confidence "low". Do not invent check data from empty form fields.
 For ACH/process deposit: routingNumber (exactly 9 digits) + accountNumber from MICR are critical when the bottom line is readable.
 
 LAYOUT MAP (standard US business check — read every zone):
@@ -81,10 +83,15 @@ LAYOUT MAP (standard US business check — read every zone):
 - Bottom-left "For:" / memo line — often the invoice number alone (e.g. 251843)
 - Bottom MICR (left→right common order): ⑆check#⑆  ⑆routing(9 digits)⑆  account — use leftmost group as checkNumber if top-right is blurry; middle 9-digit transit group = routingNumber; remaining long digit group = accountNumber
 
-GOLD WORKED EXAMPLE (Chase business check, high confidence):
+GOLD WORKED EXAMPLE 1 (Chase business check, high confidence):
 Payer top-left "Mendel Drizin LLC", check# top-right 1356, Date July 14, 2026 → 2026-07-14, payee "BLZ Electric Inc.", amount box $450.00 → 450, For: 251843 → memo + invoiceNumber 251843, MICR routing 021000021 account 123456789.
 Correct JSON:
-{"amount":450,"checkNumber":"1356","routingNumber":"021000021","accountNumber":"123456789","date":"2026-07-14","memo":"251843","payee":"BLZ Electric Inc.","payer":"Mendel Drizin LLC","invoiceNumber":"251843","confidence":"high"}`;
+{"amount":450,"checkNumber":"1356","routingNumber":"021000021","accountNumber":"123456789","date":"2026-07-14","memo":"251843","payee":"BLZ Electric Inc.","payer":"Mendel Drizin LLC","invoiceNumber":"251843","confidence":"high"}
+
+GOLD WORKED EXAMPLE 2 (Chase business check, phone photo):
+Payer top-left "Kiddush Hashem Inc." (address 1651 52nd Street), check# top-right 5014, Date 08/17/2026 → 2026-08-17, payee "BLZ Electric Inc.", amount box $2,250.00 → 2250, For: 201973 → memo + invoiceNumber 201973.
+Correct JSON:
+{"amount":2250,"checkNumber":"5014","routingNumber":"021000021","accountNumber":null,"date":"2026-08-17","memo":"201973","payee":"BLZ Electric Inc.","payer":"Kiddush Hashem Inc.","invoiceNumber":"201973","confidence":"high"}`;
 
 export const IMAGE_INTENT_PROMPT = `You are reading a photo Levi sent LE Electrical (payment proof, invoice, estimate, job site, document, or screenshot).
 Extract visible clues and return ONLY valid JSON (no markdown):
@@ -192,14 +199,29 @@ export function normalizePaymentExtracted(raw, kind = "zelle") {
   let payer = raw.payer ? String(raw.payer).trim() : "";
   if (!payer && raw.fromName) payer = String(raw.fromName).trim();
   if (!payer && raw.sender) payer = String(raw.sender).trim();
-  // Drop bank chrome mistaken for payer
-  if (/^wells\s+fargo/i.test(payer) || /^chase\b/i.test(payer)) payer = "";
-  const payee = raw.payee ? String(raw.payee).trim() : "";
+  // Drop bank chrome / deposit-account names mistaken for payer (common hallucination).
+  if (
+    /^wells\s+fargo/i.test(payer) ||
+    /^chase\b/i.test(payer) ||
+    /^martin\s+dorkin/i.test(payer) ||
+    /^blz\s+electric/i.test(payer) ||
+    /^le\s+electrical/i.test(payer)
+  ) {
+    payer = "";
+  }
+  let payee = raw.payee ? String(raw.payee).trim() : "";
+  // Payee is almost always us on received checks — drop deposit-bank hallucinations.
+  if (/^martin\s+dorkin/i.test(payee) || /^wells\s+fargo/i.test(payee)) payee = "";
   const depositBank = raw.depositBank
     ? String(raw.depositBank).trim()
     : raw.depositAccount
       ? String(raw.depositAccount).trim()
       : "";
+  // Weak read with no amount/ref: do not surface a guessed name (fills wrong customer).
+  if (kind === "check" && !(Number.isFinite(amt) && amt > 0) && !checkNo) {
+    payer = "";
+    if (conf === "low") payee = "";
+  }
   return {
     amount: Number.isFinite(amt) && amt > 0 ? amt : null,
     confirmationNumber: ref,
@@ -213,7 +235,7 @@ export function normalizePaymentExtracted(raw, kind = "zelle") {
     payer,
     depositBank,
     // Alias for older callers that only looked at payee for "who paid".
-    name: payer || payee || "",
+    name: payer || "",
     confidence: conf,
     kind,
   };
@@ -312,35 +334,9 @@ async function callVision({ imageBase64, mime, prompt, model, apiKey }) {
   const dataUrl = `data:${norm.mime};base64,${norm.imageBase64}`;
   let text = "";
 
+  // Prefer chat/completions first — responses API often returns reasoning noise
+  // and weaker OCR on phone check photos (Levi 2026-08-17).
   try {
-    const r = await fetch("https://api.x.ai/v1/responses", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        input: [
-          {
-            role: "user",
-            content: [
-              { type: "input_image", image_url: dataUrl, detail: "high" },
-              { type: "input_text", text: prompt },
-            ],
-          },
-        ],
-      }),
-    });
-    if (r.ok) {
-      const body = await r.json();
-      text = textFromResponsesBody(body);
-    }
-  } catch {
-    /* fall through */
-  }
-
-  if (!text) {
     const r = await fetch("https://api.x.ai/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -359,6 +355,34 @@ async function callVision({ imageBase64, mime, prompt, model, apiKey }) {
           },
         ],
         temperature: 0,
+      }),
+    });
+    if (r.ok) {
+      const body = await r.json();
+      text = textFromResponsesBody(body);
+    }
+  } catch {
+    /* fall through */
+  }
+
+  if (!text) {
+    const r = await fetch("https://api.x.ai/v1/responses", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        input: [
+          {
+            role: "user",
+            content: [
+              { type: "input_image", image_url: dataUrl, detail: "high" },
+              { type: "input_text", text: prompt },
+            ],
+          },
+        ],
       }),
     });
     if (!r.ok) {

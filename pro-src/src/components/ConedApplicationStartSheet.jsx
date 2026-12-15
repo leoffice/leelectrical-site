@@ -27,11 +27,12 @@ function seedMeters(job) {
   if (Array.isArray(existing) && existing.length) {
     return existing.map((m) => {
       const title = meterTitle(m);
-      return { name: title, unit: title };
+      const account = String(m.account || m.priorAccountNumber || "").replace(/\D/g, "");
+      return { name: title, unit: title, account };
     });
   }
   // Empty first row — user types the meter title (apt, PLP, person, etc.)
-  return [{ name: "", unit: "" }];
+  return [{ name: "", unit: "", account: "" }];
 }
 
 export default function ConedApplicationStartSheet({ job, onClose, onFill, onSave }) {
@@ -52,7 +53,11 @@ export default function ConedApplicationStartSheet({ job, onClose, onFill, onSav
 
   const setMeterTitle = (i, value) => {
     const title = value;
-    setMeters((prev) => prev.map((m, mi) => (mi === i ? { name: title, unit: title } : m)));
+    setMeters((prev) => prev.map((m, mi) => (mi === i ? { ...m, name: title, unit: title } : m)));
+  };
+  const setMeterAccount = (i, value) => {
+    const account = String(value || "").replace(/\D/g, "");
+    setMeters((prev) => prev.map((m, mi) => (mi === i ? { ...m, account } : m)));
   };
   const addMeter = () => setMeters((prev) => [...prev, { name: "", unit: "" }]);
   const removeMeter = (i) => setMeters((prev) => prev.filter((_, mi) => mi !== i));
@@ -61,7 +66,8 @@ export default function ConedApplicationStartSheet({ job, onClose, onFill, onSav
     meters
       .map((m) => {
         const title = meterTitle(m);
-        return title ? { name: title, unit: title } : null;
+        const account = String(m.account || "").replace(/\D/g, "");
+        return title ? { name: title, unit: title, ...(account ? { account } : {}) } : null;
       })
       .filter(Boolean);
 
@@ -195,6 +201,17 @@ export default function ConedApplicationStartSheet({ job, onClose, onFill, onSav
                 placeholder="e.g. 2B, PLP, or house meter"
                 data-testid="coned-start-meter-title"
                 autoFocus={i === 0}
+              />
+              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                Con Ed account #
+              </label>
+              <input
+                className={inputCls}
+                value={m.account || ""}
+                onChange={(e) => setMeterAccount(i, e.target.value)}
+                placeholder="e.g. 012699282"
+                inputMode="numeric"
+                data-testid="coned-start-meter-account"
               />
             </div>
           ))}

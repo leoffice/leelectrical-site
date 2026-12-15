@@ -153,7 +153,9 @@ describe("Zelle screenshot reconciliation flow", () => {
     expect(srv.state.ov["J-1"]?.payments).toBeFalsy();
   });
 
-  it("unreadable screenshot → enter manually", async () => {
+  it("unreadable screenshot + typed ref saves immediately (no second vision)", async () => {
+    // SNAPPY (Levi 2026-08-17): amount already on the form + photo attached must
+    // not re-hit vision or open the reconcile sheet — Record saves with the typed ref.
     const srv = mockServer();
     mockPaymentVision(srv, {
       amount: null,
@@ -167,11 +169,9 @@ describe("Zelle screenshot reconciliation flow", () => {
     await user.type(screen.getByPlaceholderText("Reference #"), "MANUAL1");
     await user.click(screen.getByTestId("record-payment"));
 
-    await waitFor(() => expect(screen.getByText("Screenshot unreadable")).toBeInTheDocument());
-    await user.click(screen.getByTestId("zelle-action-manual"));
-
     await waitFor(() => expect(srv.enqueued("record_payment")).toHaveLength(1));
     expect(srv.enqueued("record_payment")[0].payload.ref).toBe("MANUAL1");
+    expect(screen.queryByText("Screenshot unreadable")).not.toBeInTheDocument();
   });
 
   it("check autofill button fills fields and record skips second vision call", async () => {

@@ -38,6 +38,33 @@ export function agentKeyAllowed(presented, secret) {
   return safeEqual(String(presented), sec);
 }
 
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * How the edge gate should treat a presented key.
+ * absent — no header, leave the request alone.
+ * fleet — matches the shared fleet secret. Forward the header.
+ * office — matches an office read/write key, or a read-only key on a read.
+ * deny — junk, empty, or a read-only key used to write.
+ * @returns {"absent"|"fleet"|"office"|"deny"}
+ */
+export function classifyPresentedAgentKey(presented, { fleet = "", writeKeys = [], readOnly = [], method = "GET" } = {}) {
+  if (presented == null) return "absent";
+  const value = String(presented);
+  const fleetSecret = String(fleet || "");
+  if (fleetSecret && safeEqual(value, fleetSecret)) return "fleet";
+  for (const key of writeKeys) {
+    const sec = String(key || "");
+    if (sec && safeEqual(value, sec)) return "office";
+  }
+  const read = READ_METHODS.has(String(method || "GET").toUpperCase());
+  for (const key of readOnly) {
+    const sec = String(key || "");
+    if (sec && safeEqual(value, sec)) return read ? "office" : "deny";
+  }
+  return "deny";
+}
+
 export function agentKeyDenyResponse(presented, secret) {
   if (agentKeyAllowed(presented, secret)) return null;
   return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {

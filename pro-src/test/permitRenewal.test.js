@@ -890,7 +890,8 @@ describe("permitRenewal Phase A mock", () => {
 
     const fresh = preparePhaseAMock({ jobs: [] });
     expect(fresh.reuse).toBe(false);
-    expect(fresh.fields.invoiceNo).toMatch(/^LE-/);
+    expect(Number(fresh.fields.invoiceNo)).toBeGreaterThanOrEqual(260701);
+    expect(fresh.fields.invoiceNo).not.toMatch(/^LE-/);
     expect(fresh.meta.permitRenew.realTest).toBe(true);
     expect(fresh.meta.permitRenew.mock).toBe(false);
   });
@@ -947,7 +948,8 @@ describe("permitRenewal Phase A mock", () => {
     // Notice-only by default — no real invoice until Renew tap
     expect(prep.noticeOnly).toBe(true);
     expect(prep.fields.invoiceNo).toBe("");
-    expect(prep.placeholderInvoiceNo).toMatch(/^LE-/);
+    expect(Number(prep.placeholderInvoiceNo)).toBeGreaterThanOrEqual(260701);
+    expect(prep.placeholderInvoiceNo).not.toMatch(/^LE-/);
 
     const rows = listRenewApplications([
       {
@@ -1095,7 +1097,8 @@ describe("permitRenewal Phase A mock", () => {
       scenarioId: "hampton-yossi",
       permitNo: ham.permitNo,
     });
-    expect(reserved).toMatch(/^LE-\d+/);
+    expect(Number(reserved)).toBeGreaterThanOrEqual(260701);
+    expect(reserved).not.toMatch(/^LE-/);
     void listCacheHistory;
   });
 });

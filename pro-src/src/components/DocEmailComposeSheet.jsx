@@ -11,10 +11,13 @@ import {
   attachmentOptionLabel,
   defaultAttachmentKeys,
 } from "../lib/sendAttachmentOptions.js";
+import { attachmentPreviewPayload } from "../lib/attachmentPreview.js";
 import { DOC_SOURCE_LOCAL } from "../lib/docSource.js";
+import LocalDocViewer from "./LocalDocViewer.jsx";
 
 export default function DocEmailComposeSheet({
   kind = "invoice",
+  job = null,
   jobEmail = "",
   initialEmail = "",
   initialMessage = "",
@@ -25,6 +28,7 @@ export default function DocEmailComposeSheet({
   saving = false,
   onClose,
   onSend,
+  onAddedFile,
 }) {
   const [email, setEmail] = useState(initialEmail || jobEmail || "");
   const [message, setMessage] = useState(initialMessage || "");
@@ -55,6 +59,57 @@ export default function DocEmailComposeSheet({
       return next;
     });
   };
+  const [viewer, setViewer] = useState(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const addFileRef = useRef(null);
+  const docName =
+    attachmentName || (kind === "estimate" ? "Estimate PDF" : kind === "statement" ? "Statement PDF" : "Invoice PDF");
+
+  const openPreview = async (payloadPromise) => {
+    if (previewBusy) return;
+    setPreviewBusy(true);
+    try {
+      const payload = await payloadPromise;
+      if (payload) setViewer(payload);
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const reviewPrimary = () =>
+    openPreview(
+      (async () => {
+        const { buildInvoicePdfFromJob, buildEstimatePdfFromJob } = await import("../lib/invoicePdf.js");
+        const blob =
+          kind === "estimate" ? await buildEstimatePdfFromJob(job || {}) : await buildInvoicePdfFromJob(job || {});
+        if (!blob) return null;
+        const name = docName.endsWith(".pdf") ? docName : docName + ".pdf";
+        return { blob, title: name, filename: name };
+      })()
+    );
+
+  const reviewOption = (opt) => openPreview(attachmentPreviewPayload(opt?.att || opt));
+
+  const onAddFile = async (e) => {
+    const file = (e.target.files && e.target.files[0]) || null;
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const { uploadChatAttachment } = await import("../lib/chatAttach.js");
+      const fileUrl = await uploadChatAttachment(file);
+      const base = String(file.name || "file").replace(/\.[^.]+$/, "") || file.name || "Attachment";
+      const att = {
+        id: "att-" + Date.now(),
+        name: base,
+        url: fileUrl,
+        mime: file.type || "",
+        attachToEmail: true,
+      };
+      onAddedFile?.(att);
+    } catch {
+      /* keep the sheet usable — user can retry */
+    }
+  };
 
   const differs = sendEmailDiffersFromCustomer(email, jobEmail);
   const emailNeedsPolicy =
@@ -66,6 +121,7 @@ export default function DocEmailComposeSheet({
     includePaymentLink: includePayLink,
     includeAttachments: attKeys.size > 0,
     attachmentKeys: Array.from(attKeys),
+    includePrimaryPdf: true,
     emailPolicy: emailPolicy || (differs ? "" : EMAIL_POLICY_ONCE),
   });
 
@@ -167,27 +223,38 @@ export default function DocEmailComposeSheet({
             <span className="text-sm font-semibold text-slate-800">For credit card payment</span>
           </label>
         ) : null}
-        {attachmentOptions.length > 0 ? (
-          <div
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 mb-3"
-            data-testid="doc-attachment-picker"
-          >
-            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">
-              Attachments
-            </p>
-            <div className="flex items-start gap-2 py-1 text-sm" data-testid="doc-attachment-fixed">
-              <input type="checkbox" className="mt-0.5" checked disabled aria-label="Document PDF (always included)" />
-              <span className="font-semibold text-slate-500">
-                📄 {attachmentName || (kind === "estimate" ? "Estimate PDF" : "Invoice PDF")}
-                <span className="block text-[11px] font-normal text-slate-400">always included</span>
-              </span>
-            </div>
-            {attachmentOptions.map((o, i) => (
-              <label
-                key={o.key}
-                className="flex items-start gap-2 py-1 cursor-pointer text-sm"
-                data-testid={"doc-attachment-pick-" + (i + 1)}
-              >
+        <div
+          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 mb-3"
+          data-testid="doc-attachment-picker"
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">
+            Attachments
+          </p>
+          <p className="text-[11px] text-slate-500 mb-1.5">
+            The {kind === "estimate" ? "estimate" : "invoice"} is already on this email. Check a file to add it, or leave it off. Review opens on the page.
+          </p>
+          <div className="flex items-start gap-2 py-1 text-sm" data-testid="doc-attachment-fixed">
+            <span className="font-semibold text-slate-800 min-w-0 flex-1">
+              📄 {docName}
+              <span className="block text-[11px] font-normal text-slate-400">On this email</span>
+            </span>
+            <button
+              type="button"
+              className="text-[11px] font-bold text-brand shrink-0 px-1.5 py-0.5"
+              disabled={previewBusy || saving}
+              onClick={reviewPrimary}
+              data-testid="doc-attachment-fixed-review"
+            >
+              {previewBusy ? "…" : "Review"}
+            </button>
+          </div>
+          {attachmentOptions.map((o, i) => (
+            <div
+              key={o.key}
+              className="flex items-start gap-2 py-1 text-sm"
+              data-testid={"doc-attachment-pick-" + (i + 1)}
+            >
+              <label className="flex items-start gap-2 cursor-pointer min-w-0 flex-1">
                 <input
                   type="checkbox"
                   className="mt-0.5"
@@ -207,9 +274,35 @@ export default function DocEmailComposeSheet({
                   ) : null}
                 </span>
               </label>
-            ))}
-          </div>
-        ) : null}
+              <button
+                type="button"
+                className="text-[11px] font-bold text-brand shrink-0 px-1.5 py-0.5"
+                disabled={previewBusy || saving}
+                onClick={() => reviewOption(o)}
+                data-testid={"doc-attachment-pick-review-" + (i + 1)}
+              >
+                Review
+              </button>
+            </div>
+          ))}
+          <input
+            ref={addFileRef}
+            type="file"
+            className="sr-only"
+            accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+            onChange={onAddFile}
+            data-testid="doc-attachment-add-file-input"
+          />
+          <button
+            type="button"
+            className="mt-1 text-[12px] font-bold text-slate-700 underline decoration-dotted underline-offset-2"
+            onClick={() => addFileRef.current?.click()}
+            disabled={saving}
+            data-testid="doc-attachment-add-file"
+          >
+            + Add a file
+          </button>
+        </div>
         {/* Levi 2026-08-21 RED LINE: LE Pro local send only — no QuickBooks email button. */}
         <button
           type="button"
@@ -232,6 +325,15 @@ export default function DocEmailComposeSheet({
         >
           Send
         </button>
+        {viewer ? (
+          <LocalDocViewer
+            blob={viewer.blob || null}
+            url={viewer.url || ""}
+            title={viewer.title || "Document"}
+            filename={viewer.filename || "document.pdf"}
+            onClose={() => setViewer(null)}
+          />
+        ) : null}
       </div>
     </div>
   );

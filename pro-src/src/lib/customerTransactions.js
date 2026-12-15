@@ -164,12 +164,13 @@ export function normalizeSortDate(raw) {
 }
 
 function invoiceSortDate(job) {
+  // Actual invoice date only — never QBO/sync `_savedAt` / `updatedAt`
+  // (Levi 2026-10-09: History is when it happened, not when it was inputted).
   return (
     normalizeSortDate(job?.invoiceDate) ||
+    normalizeSortDate(job?.txnDate) ||
     normalizeSortDate(job?.status?.Invoiced?.d) ||
     normalizeSortDate(job?.status?.Invoice?.d) ||
-    normalizeSortDate(job?.status?.Paid?.d) ||
-    normalizeSortDate(job?.updatedAt) ||
     ""
   );
 }
@@ -179,9 +180,42 @@ function estimateSortDate(job) {
     normalizeSortDate(job?.estimateDate) ||
     normalizeSortDate(job?.status?.Estimate?.d) ||
     normalizeSortDate(job?.status?.Estimated?.d) ||
-    normalizeSortDate(job?.updatedAt) ||
     ""
   );
+}
+
+/** Clock stamp only when it is the same calendar day as the transaction. */
+export function txnClockRaw(sortDate, ...candidates) {
+  const d = normalizeSortDate(sortDate);
+  for (const c of candidates) {
+    if (c == null || c === "") continue;
+    const cd = normalizeSortDate(c);
+    if (d && cd && cd !== d) continue;
+    if (formatClockTime(c)) return c;
+  }
+  return "";
+}
+
+function sortDateToTs(raw) {
+  const d = normalizeSortDate(raw);
+  if (!d) return 0;
+  const ts = Date.parse(d + "T12:00:00");
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/**
+ * Recency for History's job window — newest real transaction, not last QBO save.
+ */
+export function jobTxnRecency(job) {
+  let best = 0;
+  const bump = (raw) => {
+    const ts = sortDateToTs(raw);
+    if (ts > best) best = ts;
+  };
+  bump(invoiceSortDate(job));
+  bump(estimateSortDate(job));
+  for (const p of normalizePayments(job)) bump(p.date || p.txnDate || p.paymentDate);
+  return best;
 }
 
 /** True for legacy QBO web-form doc numbers (WEB000024) — real paid history from ~2014. */
@@ -301,11 +335,12 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
       const total = invoiceTotal(j);
       const due = openBalance(j);
       const dateRaw = invoiceSortDate(j);
-      const timeRaw = j.invoiceEmailedAt || j.updatedAt || j.status?.Invoiced?.d || dateRaw;
+      const timeRaw = txnClockRaw(dateRaw, j.invoiceEmailedAt, j.status?.Invoiced?.d, dateRaw);
       rows.push({
         id: "inv:" + j.id + ":" + j.invoiceNo,
         kind: "invoice",
         sortDate: String(dateRaw || ""),
+        sortTs: sortDateToTs(dateRaw),
         jobId: j.id,
         job: j,
         customer,
@@ -322,11 +357,12 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
 
     if (j.estimateNo) {
       const dateRaw = estimateSortDate(j);
-      const timeRaw = j.updatedAt || dateRaw;
+      const timeRaw = txnClockRaw(dateRaw, dateRaw);
       rows.push({
         id: "est:" + j.id + ":" + j.estimateNo,
         kind: "estimate",
         sortDate: String(dateRaw || ""),
+        sortTs: sortDateToTs(dateRaw),
         jobId: j.id,
         job: j,
         customer,
@@ -345,7 +381,9 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
     // Dedupe payments on same job (same amount+ref+date) — QBO + local twin entries.
     const seenPay = new Set();
     for (const p of normalizePayments(j)) {
-      const dateRaw = normalizeSortDate(p.date) || String(p.date || "").trim();
+      const dateRaw =
+        normalizeSortDate(p.date || p.txnDate || p.paymentDate) ||
+        String(p.date || p.txnDate || "").trim();
       const unlinked = isPaymentUnlinked(j, p);
       const docNo = paymentInvoiceDocNo(j, p);
       const payKey = [
@@ -357,11 +395,12 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
       ].join("|");
       if (seenPay.has(payKey)) continue;
       seenPay.add(payKey);
-      const timeRaw = p.recordedAt || p.createdAt || p.ts || p.date || dateRaw;
+      const timeRaw = txnClockRaw(dateRaw, p.date, p.paidAt, p.txnDate);
       rows.push({
         id: "pay:" + j.id + ":" + (p.id || dateRaw + p.amount),
         kind: "payment",
         sortDate: String(dateRaw || ""),
+        sortTs: sortDateToTs(dateRaw),
         jobId: j.id,
         job: j,
         customer,
@@ -395,6 +434,7 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
           normalizeSortDate(j.invoiceDate) ||
           invoiceSortDate(j) ||
           "";
+        // inferred QBO gap still uses the paid/invoice day — never sync stamp
         const p = {
           id: "inferred-bal-" + j.id,
           amount: gap,
@@ -407,6 +447,7 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
           id: "pay:" + j.id + ":inferred-bal",
           kind: "payment",
           sortDate: String(dateRaw || ""),
+          sortTs: sortDateToTs(dateRaw),
           jobId: j.id,
           job: j,
           customer,
@@ -471,6 +512,10 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
     }
     if (da && !db) return -1; // dated before undated
     if (!da && db) return 1;
+    // Same day (or both undated): stay on the transaction clock, never QBO save time.
+    const ta = Number(a.sortTs) || sortDateToTs(a.sortDate);
+    const tb = Number(b.sortTs) || sortDateToTs(b.sortDate);
+    if (ta !== tb) return sort === "old" ? ta - tb : tb - ta;
     // Prefer modern numeric doc #s over legacy WEB##### when dates tie / missing
     const legA = a.legacyWeb ? 1 : 0;
     const legB = b.legacyWeb ? 1 : 0;

@@ -2,3 +2,11 @@ name = "le-helen-hook"
 main = "src/index.mjs"
 compatibility_date = "2024-10-01"
 workers_dev = true
+
+[[kv_namespaces]]
+binding = "HELEN_XFER"
+id = "b650ca0c9bc34116a5b071af89666fb8"
+
+[[r2_buckets]]
+binding = "HOLD"
+bucket_name = "leoffice-r2"

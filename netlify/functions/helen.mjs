@@ -7,10 +7,15 @@ import {
   customerRecord,
   eventsOnDay,
   extractCallLead,
+  findExistingHelenBook,
+  helenSlotKey,
   isAfterHours,
   isBlandCallPayload,
   last10,
   leadJob,
+  sanitizeApt,
+  shouldBookFromWebhook,
+  lookupPhoneFrom,
   matchCustomers,
   matchDocs,
   matchJobs,
@@ -28,8 +33,10 @@ import {
   publicJob,
   serviceFee,
   slotBusy,
+  spokenConfirm,
   spokenDocs,
   spokenHour,
+  spokenPhone,
   spokenWindowsLine,
 } from "./lib/helenIntake.mjs";
 import { buildEmailPayLandingPayload, mintShortPayLink } from "./lib/payLandingLink.mjs";
@@ -259,8 +266,32 @@ function docsForJobs(jobs, query) {
   return matchDocs(jobs, query).map(publicDoc).filter(Boolean).slice(0, 8);
 }
 
+function withCaller(body, extra) {
+  const callerId = lookupPhoneFrom(body);
+  const spoken_confirm = spokenConfirm({
+    found: extra.found,
+    name: extra.name,
+    address: extra.address,
+    callerId: callerId || extra.phone,
+    byName: !!(body.name && extra.found),
+  });
+  const out = {
+    ...extra,
+    caller_id: callerId || extra.phone || "",
+    callerId: callerId || extra.phone || "",
+    spoken_caller_id: spokenPhone(callerId || extra.phone || ""),
+    spoken_confirm,
+  };
+  if (extra.found && !extra.name) {
+    out.message = spoken_confirm
+      ? `No name on file. ${spoken_confirm} Never say homeowner.`
+      : "No name on file. Ask their name. Never say homeowner.";
+  }
+  return out;
+}
+
 async function handleLookup(body, { jobsStore, custStore }) {
-  const phone = body.phone || body.phone_number || "";
+  const phone = lookupPhoneFrom(body);
   const name = body.name || "";
   const email = body.email || "";
   const [custDoc, jobsDoc] = await Promise.all([
@@ -277,47 +308,53 @@ async function handleLookup(body, { jobsStore, custStore }) {
     hits = searchCustomerIndex(customers, phone || name, 5);
   }
   if (hits.length) {
-    return json({
-      ok: true,
-      ...slimCust(hits[0]),
-      matches: hits.length,
-      invoices,
-      spoken_invoices,
-    });
+    return json(
+      withCaller(body, {
+        ok: true,
+        ...slimCust(hits[0]),
+        matches: hits.length,
+        invoices,
+        spoken_invoices,
+      }),
+    );
   }
   const jobsHit = matchJobs(jobs, { phone, name });
   if (jobsHit.length) {
     const p = publicJob(jobsHit[0]);
-    return json({
-      ok: true,
-      found: true,
-      existing: true,
-      name: p.name,
-      email: p.email,
-      address: p.address,
-      phone: p.phone,
-      businessName: p.businessName,
-      isManagementCompany: !!p.isManagementCompany,
-      skipEmailBilling: !!p.isManagementCompany,
-      superPhone: p.superPhone || "",
-      lockbox: p.lockbox || "",
-      accessNotes: p.accessNotes || "",
-      matches: jobsHit.length,
-      invoices,
-      spoken_invoices,
-    });
+    return json(
+      withCaller(body, {
+        ok: true,
+        found: true,
+        existing: true,
+        name: p.name,
+        email: p.email,
+        address: p.address,
+        phone: p.phone,
+        businessName: p.businessName,
+        isManagementCompany: !!p.isManagementCompany,
+        skipEmailBilling: !!p.isManagementCompany,
+        superPhone: p.superPhone || "",
+        lockbox: p.lockbox || "",
+        accessNotes: p.accessNotes || "",
+        matches: jobsHit.length,
+        invoices,
+        spoken_invoices,
+      }),
+    );
   }
-  return json({
-    ok: true,
-    found: false,
-    existing: false,
-    name: "",
-    email: "",
-    address: "",
-    phone: last10(phone) ? phone : "",
-    invoices: [],
-    spoken_invoices: spokenDocs([]),
-  });
+  return json(
+    withCaller(body, {
+      ok: true,
+      found: false,
+      existing: false,
+      name: "",
+      email: "",
+      address: "",
+      phone: last10(phone) ? phone : "",
+      invoices: [],
+      spoken_invoices: spokenDocs([]),
+    }),
+  );
 }
 
 async function handleSlots(body, calStore) {
@@ -354,6 +391,29 @@ async function handleSlots(body, calStore) {
   });
 }
 
+function bookOk(job, calPl, fee, { duplicate = false } = {}) {
+  return json({
+    ok: true,
+    booked: true,
+    busy: false,
+    duplicate,
+    jobId: job.id,
+    start: job.helenSlot || calPl.start,
+    end: calPl.end,
+    spoken: spokenHour(
+      Number(String(calPl.start || "").slice(11, 13)),
+      Number(String(calPl.start || "").slice(14, 16)),
+    ),
+    summary: calPl.summary,
+    fee: fee.amount,
+    afterHours: fee.afterHours,
+    travelIncluded: true,
+    message: duplicate
+      ? "Okay, appointment is already put in. Do not book again."
+      : "Okay, appointment is put in. Say that once, calmly. Then ask if they want any notes in the description for the technician or the office. Someone will be in touch before we get there.",
+  });
+}
+
 async function handleBook(body, stores) {
   const { jobsStore, calStore, cmdStore, logStore } = stores;
   const today = nyParts().ymd;
@@ -375,11 +435,37 @@ async function handleBook(body, stores) {
       message: "Saturday is closed. Offer another weekday 1-hour slot.",
     });
   }
+  const start = `${date}T${String(clock.hour).padStart(2, "0")}:${String(clock.minute).padStart(2, "0")}`;
+  const callId = String(body.callId || body.call_id || body.helenCallId || "").trim();
+  const bodyClean = { ...body, apt: sanitizeApt(body.apt), start, callId };
+  const jobsDoc =
+    (await jobsStore.get(JOBS_KEY, { type: "json", consistency: "strong" })) || { jobs: [] };
+  const existing = findExistingHelenBook(jobsDoc.jobs, {
+    phone: body.phone || body.phone_number || "",
+    start,
+    callId,
+    name: body.name || "",
+  });
+  const afterHours = isAfterHours({ ymd: date, hour: clock.hour, minute: clock.minute });
+  const fee = serviceFee({ afterHours });
+  if (existing) {
+    const calPl = appointmentPayload({ ...bodyClean, start });
+    return bookOk(existing, calPl, fee, { duplicate: true });
+  }
   const cal =
     (await calStore.get(CAL_KEY, { type: "json", consistency: "strong" })) || {
       events: [],
     };
   if (slotBusy({ events: cal.events, ymd: date, hour: clock.hour, minute: clock.minute })) {
+    const own = (cal.events || []).find((ev) => {
+      const raw = String(ev?.start || "").replace(" ", "T").slice(0, 16);
+      const helenish = String(ev?.id || "").includes("helen") || /Helen phone/i.test(ev?.description || "");
+      return helenish && raw === start;
+    });
+    if (own) {
+      const calPl = appointmentPayload({ ...bodyClean, start });
+      return bookOk({ id: own.id, helenSlot: start }, calPl, fee, { duplicate: true });
+    }
     const altWin = openWindows({ events: cal.events, fromYmd: date, todayYmd: today, days: 5 });
     return json({
       ok: true,
@@ -391,12 +477,9 @@ async function handleBook(body, stores) {
       spoken: spokenWindowsLine(altWin),
     });
   }
-  const start = `${date}T${String(clock.hour).padStart(2, "0")}:${String(clock.minute).padStart(2, "0")}`;
   const jobId = `local-${Date.now()}`;
-  const job = leadJob({ ...body, start, jobId, transcript: body.transcript });
-  const calPl = appointmentPayload({ ...body, start });
-  const afterHours = isAfterHours({ ymd: date, hour: clock.hour, minute: clock.minute });
-  const fee = serviceFee({ afterHours });
+  const job = leadJob({ ...bodyClean, start, jobId, transcript: body.transcript });
+  const calPl = appointmentPayload({ ...bodyClean, start });
   await mergeJob(jobsStore, job);
   await mergeCalEvent(calStore, {
     id: `pending-helen-${jobId}`,
@@ -411,7 +494,7 @@ async function handleBook(body, stores) {
     type: "calendar_upsert",
     lane: "judgment",
     jobId,
-    idempotencyKey: `helen-cal-${jobId}`,
+    idempotencyKey: helenSlotKey({ phone: body.phone || body.phone_number, start, callId }),
     payload: calPl,
   });
   await logCall(logStore, {
@@ -422,21 +505,7 @@ async function handleBook(body, stores) {
     phone: body.phone,
     commandId: enq.command && enq.command.id,
   });
-  return json({
-    ok: true,
-    booked: true,
-    busy: false,
-    jobId,
-    start,
-    end: calPl.end,
-    spoken: spokenHour(clock.hour, clock.minute),
-    summary: calPl.summary,
-    fee: fee.amount,
-    afterHours: fee.afterHours,
-    travelIncluded: true,
-    message:
-      "Okay, appointment is put in. Say that once, calmly. Then ask if they want any notes in the description for the technician or the office. Someone will be in touch before we get there.",
-  });
+  return bookOk(job, calPl, fee);
 }
 
 function weekdayOfSafe(ymd) {
@@ -896,7 +965,7 @@ async function handleFinished(body, stores) {
     issue: [lead.issue, lead.summary].filter(Boolean).join(" — ").slice(0, 500) || lead.issue,
     transcript: lead.transcript,
   };
-  if (lead.date && lead.time) {
+  if (shouldBookFromWebhook(lead)) {
     const booked = await handleBook(payload, stores);
     return booked;
   }

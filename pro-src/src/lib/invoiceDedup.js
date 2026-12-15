@@ -37,6 +37,42 @@ export function dismissInvoicePair(no, idA, idB) {
   }
 }
 
+/** Session snooze so Remove/Separate does not immediately flash the next pair. */
+const SNOOZE_KEY = "lepro_invdedup_snooze_until";
+
+export function snoozeInvoiceDedupPrompts(ms = 5 * 60 * 1000) {
+  try {
+    sessionStorage.setItem(SNOOZE_KEY, String(Date.now() + Math.max(0, Number(ms) || 0)));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function invoiceDedupPromptsSnoozed(now = Date.now()) {
+  try {
+    const until = Number(sessionStorage.getItem(SNOOZE_KEY) || 0);
+    return until > now;
+  } catch {
+    return false;
+  }
+}
+
+/** Dismiss every currently promptable invoice pair (Clear all for now). */
+export function dismissAllInvoiceSuggestions(jobs) {
+  let n = 0;
+  const seen = new Set();
+  // Walk until findDuplicateInvoiceSuggestion is empty (each dismiss changes the set).
+  for (let guard = 0; guard < 200; guard++) {
+    const sug = findDuplicateInvoiceSuggestion(jobs);
+    if (!sug) break;
+    if (seen.has(sug.id)) break;
+    seen.add(sug.id);
+    dismissInvoicePair(sug.invoiceNo, sug.a.job.id, sug.b.job.id);
+    n += 1;
+  }
+  return n;
+}
+
 /** Pick the job to keep when merging — prefer more payment history / QBO link. */
 export function pickKeeperJob(a, b) {
   const score = (j) => {

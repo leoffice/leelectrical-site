@@ -94,6 +94,20 @@ export function billToAddressForJob(job = {}) {
   return billAddr;
 }
 
+/** Missing qty is 1. An explicit 0 stays 0 (optional / not-yet-billed lines). */
+function lineQty(ln) {
+  if (ln?.qty == null || ln.qty === "") return 1;
+  const n = amt(ln.qty);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Optional or qty-0 lines start unchecked on the estimate accept page. */
+function lineStartsOff(ln, qty) {
+  if (ln?.on === 0 || ln?.optional === true || ln?.optional === 1 || ln?.checked === false) return true;
+  if (qty === 0) return true;
+  return /^\s*optional\b/i.test(String(ln?.description || ln?.itemName || ""));
+}
+
 /** Compact line items for estimate→deposit invoice on the public landing page. */
 export function compactLines(job, kind = "invoice") {
   const raw =
@@ -103,14 +117,19 @@ export function compactLines(job, kind = "invoice") {
     job?.items ||
     [];
   return (Array.isArray(raw) ? raw : [])
-    .filter((ln) => ln && (ln.description || ln.itemName || amt(ln.unitPrice || ln.rate || ln.amount)))
-    .map((ln) => ({
-      itemName: String(ln.itemName || "").trim(),
-      itemId: String(ln.itemId || "").trim(),
-      description: String(ln.description || ln.itemName || "").trim(),
-      qty: amt(ln.qty) || 1,
-      unitPrice: amt(ln.unitPrice || ln.rate) || amt(ln.amount),
-    }))
+    .filter((ln) => ln && (ln.description || ln.itemName || amt(ln.unitPrice || ln.rate || ln.amount) || lineQty(ln) === 0))
+    .map((ln) => {
+      const qty = lineQty(ln);
+      const off = kind === "estimate" && lineStartsOff(ln, qty);
+      return {
+        itemName: String(ln.itemName || "").trim(),
+        itemId: String(ln.itemId || "").trim(),
+        description: String(ln.description || ln.itemName || "").trim(),
+        qty,
+        unitPrice: amt(ln.unitPrice || ln.rate) || amt(ln.amount),
+        ...(off ? { optional: 1, on: 0 } : {}),
+      };
+    })
     .slice(0, 80);
 }
 

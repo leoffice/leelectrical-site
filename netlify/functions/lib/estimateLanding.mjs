@@ -2,7 +2,8 @@
 
 export const COMMANDS_KEY = "commands-v1";
 export const JOBS_KEY = "jobsdata-v1";
-export const STATE_KEY = "jobstate-v1";
+// Must match state.mjs / sola / helen — "jobstate-v1" is a dead key the app never reads.
+export const STATE_KEY = "ov-v1";
 export const CODE_RE = /^[0-9]{5,8}-[a-z0-9]{4}$/i;
 
 export function parseMoney(raw) {
@@ -62,6 +63,68 @@ export function depositInvoiceNo(estimateNo) {
   const est = String(estimateNo || "").trim().replace(/[^\w.-]/g, "");
   if (!est) return `DEP-${Date.now().toString().slice(-8)}`;
   return `D-${est}`;
+}
+
+/** Overlay-only sibling job so a deposit invoice shows in LE Pro immediately. */
+export function depositInvoiceJobId(estimateNo) {
+  const est = String(estimateNo || "").trim().replace(/[^\w.-]/g, "") || "unk";
+  return `local-dep-${est}`;
+}
+
+/** Patch for the original estimate job — accepted, still an estimate. */
+export function overlayEstimateAcceptedPatch({ invoiceNo, invoiceJobId, approvedAt } = {}) {
+  const day = todayISO();
+  return {
+    estimateApprovedAt: approvedAt || new Date().toISOString(),
+    estimateApprovedBy: "customer",
+    linkedInvoiceNo: String(invoiceNo || "").trim(),
+    linkedInvoiceJobId: String(invoiceJobId || "").trim(),
+    status: {
+      Estimate: { s: "done", d: day },
+      Accepted: { s: "done", d: day },
+    },
+  };
+}
+
+/** Overlay row for the new unpaid deposit invoice (visible on refresh). */
+export function overlayDepositInvoicePatch(job, { originalJobId } = {}) {
+  const total = parseMoney(job?.amount);
+  const day = todayISO();
+  const customer = String(job?.customer || job?.businessName || "").trim();
+  return {
+    _new: true,
+    customer,
+    businessName: String(job?.businessName || customer).trim(),
+    personName: String(job?.personName || "").trim(),
+    qboCustomerId: String(job?.qboCustomerId || "").trim(),
+    email: String(job?.email || "").trim(),
+    phone: String(job?.phone || "").trim(),
+    title: String(job?.title || "Deposit").trim(),
+    serviceAddress: String(job?.serviceAddress || job?.address || "").trim(),
+    billingAddress: String(job?.billingAddress || "").trim(),
+    address: String(job?.serviceAddress || job?.address || "").trim(),
+    apartment: String(job?.apartment || "").trim(),
+    zip: String(job?.zip || "").trim(),
+    estimateNo: String(job?.estimateNo || "").trim(),
+    invoiceNo: String(job?.invoiceNo || "").trim(),
+    linkedEstimateJobId: String(originalJobId || job?.id || "").trim(),
+    estimateLines: Array.isArray(job?.estimateLines) ? job.estimateLines : [],
+    invoiceLines: Array.isArray(job?.invoiceLines) ? job.invoiceLines : [],
+    amount: money(total),
+    openBalance: total,
+    contractAmount: parseMoney(job?.contractAmount) || total,
+    payments: [],
+    paid: false,
+    invoiceProgressBilling: job?.invoiceProgressBilling !== false,
+    depositPct: parseMoney(job?.depositPct) || 50,
+    source: "estimate_landing_deposit",
+    status: {
+      Lead: { s: "done", d: day },
+      Estimate: { s: "done", d: day },
+      Accepted: { s: "done", d: day },
+      Invoiced: { s: "done", d: day },
+    },
+  };
 }
 
 /** Build a job-shaped object for deposit invoice email / QBO create. */

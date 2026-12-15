@@ -107,8 +107,9 @@ export function applyCompanyProfileToActiveConfig(profile) {
  * Replaces the duplicated COMPANY consts in invoicePdf.js and jobToQbDoc.js.
  */
 export function tenantCompany(config = current) {
-  const p = config.profile || {};
-  const b = config.branding || {};
+  const cfg = config || current || {};
+  const p = cfg.profile || {};
+  const b = cfg.branding || {};
   return {
     name: b.companyName || p.companyName || "",
     street: p.street || "",

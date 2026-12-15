@@ -5,7 +5,7 @@
 import { nextDocNumberFromJobs } from "./nextDocNumber.js";
 import { normalizeEmail } from "./customers.js";
 import { parseAmount } from "./format.js";
-import { activeTenantConfig } from "./tenantBranding.js";
+import { activeTenantConfig, tenantShortName } from "./tenantBranding.js";
 import { buildPayLandingUrl, buildShortPayLandingUrl } from "./payLanding.js";
 import { buildContactBillingAddress } from "./docBillTo.js";
 import { loadLocalRenewSendHistory } from "./permitCache.js";
@@ -189,7 +189,7 @@ export const REAL_TEST_ALLOWED_EMAILS = [
 ];
 
 function brand() {
-  return activeTenantConfig().profile?.shortName || "BLZ Electric";
+  return tenantShortName() || "";
 }
 
 export function isLeviTesterEmail(email) {

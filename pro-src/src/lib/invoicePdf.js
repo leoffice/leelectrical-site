@@ -7,9 +7,10 @@ import { buildQbDocPdf } from "./qbInvoicePdf.js";
 import { POWERED_BY_LE, POWERED_BY_LE_PDF_COLOR, POWERED_BY_LE_PDF_SIZE } from "./brand.js";
 import { mapJobToQbDocData } from "./jobToQbDoc.js";
 import { tenantCompany, tenantPaymentLines, tenantZelleInstructions } from "./tenantBranding.js";
+import { resolvePdfLogoImage, resolvePdfLogoImageSync } from "./companyLogoPdf.js";
 import { formatPrintDescription, wrapPrintDescription } from "./printDescription.js";
 import { changeOrderPrintDocNumber, isChangeOrderJob } from "./changeOrder.js";
-import { isPermitRenewDoc, resolveBillToAddress } from "./docBillTo.js";
+import { invoiceBillToLines, twoLineServiceAddress } from "./docBillTo.js";
 
 const PAGE_W = 612;
 const PAGE_H = 792;
@@ -200,10 +201,9 @@ export function mapJobToInvoicePdfData(job, overrides = {}) {
     : overrides.invoiceDate || existingInvDate || (!hasInvNo ? todayStr() : existingInvDate || todayStr());
   const dueDateRaw = isEstimate ? "" : overrides.dueDate || j.dueDate || addDays(invoiceDateRaw, 1);
 
-  const billName = (j.customer || j.businessName || j.personName || "").trim();
-  // Permit renew: Bill To = contact/mail; Service Address = site (Levi 2026-08-10).
-  const forceService = isPermitRenewDoc(j);
-  const billAddr = resolveBillToAddress(j);
+  const bill = invoiceBillToLines(j);
+  const billName = bill.name;
+  const billAddr = bill.addressLines.join("\n");
   const apt = String(j.apartment || "").trim().replace(/^#/, "");
   let svcAddr = effectiveServiceAddress(j).trim();
   if (svcAddr && apt) {
@@ -213,11 +213,7 @@ export function mapJobToInvoicePdfData(job, overrides = {}) {
       new RegExp(`\\b#\\s*${aptEsc}\\b`, "i").test(svcAddr);
     if (!already) svcAddr = `${svcAddr}, Apt ${apt}`;
   }
-  const showService =
-    !!svcAddr &&
-    (forceService ||
-      !!apt ||
-      (billAddr && svcAddr.toLowerCase() !== billAddr.toLowerCase()));
+  const showService = !!svcAddr;
 
   let invoiceNo = String(overrides.invoiceNo || (isEstimate ? j.estimateNo : j.invoiceNo) || "").trim();
   // Change order: short CO-## only — full "Change Order" overflows the printed header.
@@ -340,7 +336,8 @@ function renderInvoicePages(data) {
     needPage(2);
     addText(MARGIN, y, "SERVICE ADDRESS", { size: SMALL, font: "F2" });
     y -= 14;
-    for (const ln of wrapBlock(data.serviceAddress, 40)) {
+    const svcLines = twoLineServiceAddress(data.serviceAddress);
+    for (const ln of svcLines.length ? svcLines : wrapBlock(data.serviceAddress, 40)) {
       needPage();
       addText(MARGIN, y, ln);
       y -= 13;
@@ -521,44 +518,44 @@ export function buildInvoicePdf(data) {
   return new Blob([assemblePdf(pages)], { type: "application/pdf" });
 }
 
+function applyPdfOverrides(data, overrides = {}) {
+  if (overrides.payUrl) data.payUrl = overrides.payUrl;
+  if (overrides.logoImage) data.logoImage = overrides.logoImage;
+  if (overrides.logoDataUrl) data.logoDataUrl = overrides.logoDataUrl;
+  if (overrides.logoUrl) data.logoUrl = overrides.logoUrl;
+  return data;
+}
+
+/**
+ * Designed QuickBooks-clone PDF. Logo convert is best-effort — a PNG/canvas
+ * failure must not dump the plain black-and-white fallback (phone View).
+ */
+async function buildDesignedPdfFromJob(job, kind, overrides = {}) {
+  const data = applyPdfOverrides(mapJobToQbDocData(job, kind), overrides);
+  try {
+    data.logoImage = await resolvePdfLogoImage(data);
+  } catch {
+    data.logoImage = resolvePdfLogoImageSync(data);
+  }
+  return buildQbDocPdf(data);
+}
+
 /**
  * Convenience: job → Blob. Renders the QuickBooks-clone layout (buildQbDocPdf,
  * client-side port of the le-invoice-suite template — green logo/heading/header
  * band, per-line service date, two-column totals). `overrides.payUrl` adds the
- * "Pay securely online" line. Falls back to the plain layout only if QB mapping
- * throws.
+ * "Pay securely online" line. A builder error is returned to the screen.
+ * The plain layout is not substituted.
  *
  * Async so PNG/custom company logos can be converted to JPEG for the PDF.
  * Callers should await. (Also accepts a pre-resolved logoImage on overrides.)
  */
 export async function buildInvoicePdfFromJob(job, overrides = {}) {
-  try {
-    const data = mapJobToQbDocData(job, "invoice");
-    if (overrides.payUrl) data.payUrl = overrides.payUrl;
-    if (overrides.logoImage) data.logoImage = overrides.logoImage;
-    if (overrides.logoDataUrl) data.logoDataUrl = overrides.logoDataUrl;
-    if (overrides.logoUrl) data.logoUrl = overrides.logoUrl;
-    // Resolve company logo (settings / tenant) before embedding.
-    const { resolvePdfLogoImage } = await import("./companyLogoPdf.js");
-    data.logoImage = await resolvePdfLogoImage(data);
-    return buildQbDocPdf(data);
-  } catch {
-    return buildInvoicePdf(mapJobToInvoicePdfData(job, overrides));
-  }
+  // The plain builder stays in this file for tests. View and Download never call it.
+  return await buildDesignedPdfFromJob(job, "invoice", overrides);
 }
 
 /** Estimate/Proposal PDF — same QB-clone layout, no payment section. */
 export async function buildEstimatePdfFromJob(job, overrides = {}) {
-  try {
-    const data = mapJobToQbDocData(job, "estimate");
-    if (overrides.payUrl) data.payUrl = overrides.payUrl;
-    if (overrides.logoImage) data.logoImage = overrides.logoImage;
-    if (overrides.logoDataUrl) data.logoDataUrl = overrides.logoDataUrl;
-    if (overrides.logoUrl) data.logoUrl = overrides.logoUrl;
-    const { resolvePdfLogoImage } = await import("./companyLogoPdf.js");
-    data.logoImage = await resolvePdfLogoImage(data);
-    return buildQbDocPdf(data);
-  } catch {
-    return buildInvoicePdf(mapJobToInvoicePdfData(job, { ...overrides, kind: "estimate" }));
-  }
+  return await buildDesignedPdfFromJob(job, "estimate", overrides);
 }

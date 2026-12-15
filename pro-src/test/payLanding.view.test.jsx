@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import PayLanding from "../src/views/PayLanding.jsx";
-import { buildPayLandingPayload, encodePayLanding } from "../src/lib/payLanding.js";
+import { buildPayLandingPayload, encodePayLanding, payLandingAlreadyPaid } from "../src/lib/payLanding.js";
 
 vi.mock("../src/components/SolaCardForm.jsx", () => ({
   default: function MockSolaCardForm({ onReadyChange }) {
@@ -395,55 +395,76 @@ describe("PayLanding view", () => {
     await waitFor(() => expect(screen.getByText("Link not valid")).toBeInTheDocument());
   });
 
-  it("View invoice triggers QBO fetch overlay when PDF is missing", async () => {
-    let docsHits = 0;
+  it("Android View invoice shows the invoice on the page, not a second window", async () => {
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; SM-F946U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+    });
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url) => {
-        await new Promise((r) => setTimeout(r, 60));
-        if (String(url).includes("docs-fetch")) {
-          return { ok: true, json: async () => ({ ok: true, queued: true }) };
-        }
-        docsHits += 1;
-        if (docsHits >= 4) {
-          return {
-            ok: true,
-            headers: { get: (h) => (h === "content-type" ? "application/pdf" : "") },
-          };
-        }
-        return {
-          ok: false,
-          headers: { get: () => "application/json" },
-        };
-      })
+      vi.fn(async () => ({ ok: true, json: async () => ({}) }))
     );
     const user = userEvent.setup();
     const token = encodePayLanding(
       buildPayLandingPayload({
         job: {
           id: "J-99",
-          customer: "Ann",
-          amount: "$500",
-          invoiceNo: "888",
+          customer: "Yitzchok",
+          amount: "$225",
+          invoiceNo: "260721",
           billingAddress: "1 St, Brooklyn, NY 11201",
           serviceAddress: "1 St, Brooklyn, NY 11201",
+          invoiceLines: [{ description: "Panel", qty: 1, unitPrice: 225 }],
         },
-        cardknoxUrl: "https://secure.cardknox.com/lepaymentsdev?xAmount=500&xinvoice=888",
-        linkAmount: "500",
-        inv: "888",
+        cardknoxUrl: "https://secure.cardknox.com/lepaymentsdev?xAmount=225&xinvoice=260721",
+        linkAmount: "225",
+        inv: "260721",
         siteSlug: "lepaymentsdev",
       })
     );
     renderPay(token);
     await waitForPayLoaded();
-    await user.click(screen.getByTestId("view-invoice"));
-    await waitFor(() => expect(screen.getByTestId("pdf-retrieve-overlay")).toBeInTheDocument());
-    expect(screen.getByText(/Loading your invoice/)).toBeInTheDocument();
-    expect(screen.getByText(/Generating PDF/)).toBeInTheDocument();
-    await waitFor(() =>
-      expect(vi.mocked(fetch).mock.calls.some((c) => String(c[0]).includes("docs-fetch"))).toBe(
-        true
-      )
-    );
+    const btn = screen.getByTestId("view-invoice");
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn).not.toHaveAttribute("target");
+    await user.click(btn);
+    await waitFor(() => expect(screen.getByTestId("local-doc-viewer")).toBeInTheDocument());
+    expect(screen.getByTestId("local-doc-viewer")).toHaveAttribute("data-inline-pdf", "html");
+    expect(screen.getByTestId("doc-paper-preview")).toBeInTheDocument();
+    expect(screen.queryByTestId("local-doc-open-native")).not.toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch).mock.calls.some((c) => String(c[0]).includes("docs-fetch"))).toBe(false);
+  });
+
+  it("hides Pay when the invoice is already paid", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+    const payload = buildPayLandingPayload({
+      job: {
+        customer: "Dovi Lesches",
+        amount: 365,
+        invoiceNo: "LE-2722",
+        openBalance: 0,
+        paid: true,
+        payments: [{ amount: 365, method: "Credit card", date: "2026-09-15" }],
+        serviceAddress: "216 Grand Street",
+      },
+      cardknoxUrl: "https://secure.cardknox.com/blzelectric?xAmount=365&xinvoice=LE-2722",
+      linkAmount: 365,
+      inv: "LE-2722",
+      siteSlug: "blzelectric",
+    });
+    expect(payLandingAlreadyPaid(payload)).toBe(true);
+    expect(payload.pd).toBe(1);
+    expect(payload.d).toBe("Paid in full");
+    const token = encodePayLanding(payload);
+    renderPay(token);
+    await waitForPayLoaded();
+    expect(screen.getByTestId("pay-already-paid")).toHaveTextContent(/already paid|is paid/i);
+    expect(screen.queryByTestId("pay-cta")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pay-method-tabs")).not.toBeInTheDocument();
   });
 });

@@ -20,6 +20,21 @@ export function parseMoney(raw) {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** True when this invoice should not accept another card/ACH charge. */
+export function invoiceAlreadyPaid(job) {
+  if (!job || typeof job !== "object") return false;
+  const pr = job.permitRenew || job.permitRenewMock || {};
+  if (job.paid === true || pr.paid === true) return true;
+  if (job.openBalance != null && job.openBalance !== "" && parseMoney(job.openBalance) <= 0.01) {
+    return true;
+  }
+  const pays = Array.isArray(job.payments) ? job.payments : [];
+  const paidSum = pays.reduce((s, p) => s + parseMoney(p && p.amount), 0);
+  const face = parseMoney(job.amount);
+  if (face > 0.01 && paidSum >= face - 0.01) return true;
+  return false;
+}
+
 export function fmtMoney(n) {
   return n % 1 ? "$" + n.toFixed(2) : "$" + Math.round(n);
 }
@@ -68,28 +83,54 @@ function owedAtStart(job, payments) {
 
 export async function findJobId(invoiceNo, jobHint) {
   const hint = String(jobHint || "").trim();
-  if (hint) return hint;
   const inv = String(invoiceNo || "").trim();
-  if (!inv) return "";
-  const store = getStore("jobsdata");
-  const doc = (await store.get(JOBS_KEY, { type: "json", consistency: "strong" })) || {};
-  const job = (doc.jobs || []).find((j) => String(j.invoiceNo || "").trim() === inv);
-  if (job?.id) return job.id;
-  // LE- / local renew invoices often live only in jobstate.ov (_new) — search overlay
-  try {
-    const stateStore = getStore("jobstate");
-    const state =
-      (await stateStore.get(STATE_KEY, { type: "json", consistency: "strong" })) || {};
-    const ov = state.ov || {};
-    for (const [id, patch] of Object.entries(ov)) {
-      if (String(id).charAt(0) === "_") continue;
-      if (!patch || typeof patch !== "object") continue;
-      if (String(patch.invoiceNo || "").trim() === inv) return id;
+  // Match the live invoice first (overlay LE- renews). A synthetic pay-page
+  // job id must not skip the paid overlay row and allow a second charge.
+  if (inv) {
+    const store = getStore("jobsdata");
+    const doc = (await store.get(JOBS_KEY, { type: "json", consistency: "strong" })) || {};
+    const job = (doc.jobs || []).find((j) => String(j.invoiceNo || "").trim() === inv);
+    if (job?.id) return job.id;
+    try {
+      const stateStore = getStore("jobstate");
+      const state =
+        (await stateStore.get(STATE_KEY, { type: "json", consistency: "strong" })) || {};
+      const ov = state.ov || {};
+      for (const [id, patch] of Object.entries(ov)) {
+        if (String(id).charAt(0) === "_") continue;
+        if (!patch || typeof patch !== "object") continue;
+        if (String(patch.invoiceNo || "").trim() === inv) return id;
+        const pr = patch.permitRenew || {};
+        if (String(pr.placeholderInvoiceNo || "").trim() === inv) return id;
+      }
+    } catch {
+      /* overlay optional */
     }
-  } catch {
-    /* overlay optional */
   }
-  return "";
+  return hint;
+}
+
+export async function loadMergedJob(jobId, invoiceNo) {
+  const jid = String(jobId || "").trim();
+  const inv = String(invoiceNo || "").trim();
+  const jobsStore = getStore("jobsdata");
+  const stateStore = getStore("jobstate");
+  const jobsDoc =
+    (await jobsStore.get(JOBS_KEY, { type: "json", consistency: "strong" })) || { jobs: [] };
+  const jobs = jobsDoc.jobs || [];
+  let job =
+    (jid && jobs.find((j) => j && String(j.id) === jid)) ||
+    (inv && jobs.find((j) => j && String(j.invoiceNo || "").trim() === inv)) ||
+    null;
+  const state =
+    (await stateStore.get(STATE_KEY, { type: "json", consistency: "strong" })) || { ov: {} };
+  const ov = (state.ov || {})[jid || (job && job.id) || ""] || {};
+  if (!job && ov && typeof ov === "object" && Object.keys(ov).length) {
+    job = { id: jid, ...ov };
+  } else if (job) {
+    job = { ...job, ...ov, permitRenew: { ...(job.permitRenew || {}), ...(ov.permitRenew || {}) } };
+  }
+  return job;
 }
 
 async function loadJobEmail(jobId, invoiceNo) {

@@ -185,7 +185,7 @@ describe("customerTransactions", () => {
     const full = pays.find((r) => r.docNo === "251840");
     expect(partial?.amount).toBe(34500);
     expect(partial?.inferred).toBe(true);
-    expect(partial?.method).toBe("Recorded");
+    expect(partial?.method).toBe("QuickBooks");
     expect(full?.amount).toBe(2100);
     expect(full?.inferred).toBe(true);
     expect(pays.some((r) => r.docNo === "999")).toBe(false);

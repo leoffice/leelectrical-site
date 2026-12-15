@@ -1,14 +1,13 @@
 // Estimate / Invoice / Payment / Calendar / Change Orders tabs below job info.
 import React, { useMemo } from "react";
 import { jobCalendarLinkState } from "../lib/calendarLink.js";
-import { docSyncFailedForJob, docSyncPendingForJob } from "../lib/docSync.js";
 import { hasEstimateDraft, hasEstimateOnJob, hasInvoiceDraft, hasInvoiceOnJob } from "../lib/docDraft.js";
 import { hasPendingEstimateReview, hasPendingInvoiceReview } from "../lib/invoiceAgentDraft.js";
 import { changeOrderTabRows } from "../lib/changeOrder.js";
 
-function tabTone(active, pending, failed) {
-  if (pending) return "bg-amber-50 text-amber-800 border-amber-200";
-  if (failed) return "bg-red-50 text-red-700 border-red-200";
+function tabTone(active) {
+  // Levi 2026-10-09: LE Pro is the book. Do not turn Est/Inv amber (or red)
+  // while a QuickBooks sync command is queued — that wait is not the app.
   if (active) return "bg-brand-soft text-brand border-brand/30";
   return "bg-slate-50 text-slate-500 border-slate-200";
 }
@@ -42,36 +41,15 @@ export default function JobDocTabs({
   const coRows = useMemo(() => changeOrderTabRows(jobs || [job], job), [jobs, job]);
   const coCount = coRows.length;
 
-  const pending = useMemo(() => {
-    const syncing = docSyncPendingForJob(commands, job.id);
-    return { estimate: syncing, invoice: syncing };
-  }, [commands, job.id]);
-
-  const failed = useMemo(
-    () => ({
-      estimate: docSyncFailedForJob(commands, job.id, "estimate", job),
-      invoice: docSyncFailedForJob(commands, job.id, "invoice", job),
-    }),
-    [commands, job, job.id]
-  );
-
   const estLabel = job.estimateNo
     ? "Est " + job.estimateNo
     : estDraft
     ? "Est draft"
-    : pending.estimate
-    ? "Est…"
-    : failed.estimate
-    ? "Est!"
     : "Estimate";
   const invLabel = job.invoiceNo
     ? "Inv " + job.invoiceNo
     : invDraft
     ? "Inv draft"
-    : pending.invoice
-    ? "Inv…"
-    : failed.invoice
-    ? "Inv!"
     : "Invoice";
   const cal = useMemo(() => jobCalendarLinkState(job, events, commands), [job, events, commands]);
   const calTone = cal.confirmed
@@ -108,7 +86,7 @@ export default function JobDocTabs({
           className={`${tabClass} ${
             estAgentReview
               ? "bg-red-50 text-red-600 border-red-300 animate-pulse"
-              : tabTone(hasEst, pending.estimate, failed.estimate)
+              : tabTone(hasEst)
           }`}
           onClick={onEstimate}
           data-testid="tab-estimate"
@@ -121,7 +99,7 @@ export default function JobDocTabs({
           className={`${tabClass} ${
             agentReview
               ? "bg-red-50 text-red-600 border-red-300 animate-pulse"
-              : tabTone(hasInv, pending.invoice, failed.invoice)
+              : tabTone(hasInv)
           }`}
           onClick={onInvoice}
           data-testid="tab-invoice"

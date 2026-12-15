@@ -458,7 +458,10 @@ export function planDocSaveSync(job, { kind, mode, lines, serviceAddress, apartm
     {
       type: primaryType,
       payload: primaryPayload,
-      idk: docIdempotencyKey(kind, job.id, valid, syncMode),
+      idk: docIdempotencyKey(kind, job.id, valid, syncMode, {
+        discount: jobPatch.discount,
+        amount: jobPatch.amount,
+      }),
     },
   ];
 

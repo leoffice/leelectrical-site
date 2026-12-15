@@ -26,12 +26,68 @@ export function firstAddressParagraph(raw) {
   return String(raw || "").trim().split(/\n\s*\n/)[0].trim();
 }
 
+/** Drop trailing country on customer-facing addresses (Levi: no USA on statements). */
+export function stripCountryFromAddress(raw) {
+  return String(raw || "")
+    .split(/\n/)
+    .map((ln) =>
+      ln
+        .replace(/\s*,?\s*(united states of america|united states|u\.s\.a\.|u\.s\.|usa)\s*$/i, "")
+        .trim()
+    )
+    .filter(Boolean)
+    .join("\n");
+}
+
 /**
  * Bill-to block under the customer name (street / mail / email / phone).
  * Only a billing address the customer actually has prints here; a billing
  * field that is empty or just mirrors the job site (the old service→billing
  * auto-copy) falls back to contact instead of duplicating the service street.
  */
+/**
+ * Invoice / estimate Bill To lines (Levi 2026-10-08 Malka):
+ * name, phone, billing street, email — then Service Address on its own
+ * block, always, even when it matches billing, wrapped to two lines.
+ * Permit renews keep the older contact-only Bill To (never the site street).
+ */
+export function invoiceBillToLines(job = {}) {
+  const j = job || {};
+  const name = String(j.customer || j.businessName || j.personName || "").trim();
+  const phone = String(j.phone || "").trim();
+  const email = String(j.email || "").trim();
+  if (isPermitRenewDoc(j)) {
+    return {
+      name,
+      addressLines: String(resolveBillToAddress(j) || "")
+        .split("\n")
+        .map((ln) => ln.trim())
+        .filter(Boolean),
+      alwaysService: true,
+    };
+  }
+  const billStreet =
+    firstAddressParagraph(j.billingAddress) ||
+    firstAddressParagraph(j.address) ||
+    firstAddressParagraph(j.serviceAddress);
+  const addressLines = [phone, billStreet, email].filter(Boolean);
+  return { name, addressLines, alwaysService: true };
+}
+
+/** Split a long service street onto two lines (street / city-state-zip). */
+export function twoLineServiceAddress(raw) {
+  const s = firstAddressParagraph(raw);
+  if (!s) return [];
+  const comma = s.indexOf(",");
+  if (comma > 8 && comma < s.length - 4) {
+    return [s.slice(0, comma).trim(), s.slice(comma + 1).trim()].filter(Boolean);
+  }
+  const parts = s.split(/\s+/);
+  if (parts.length < 4) return [s];
+  const mid = Math.ceil(parts.length / 2);
+  return [parts.slice(0, mid).join(" "), parts.slice(mid).join(" ")];
+}
+
 export function resolveBillToAddress(job = {}) {
   const j = job || {};
   const rawBill = firstAddressParagraph(j.billingAddress);

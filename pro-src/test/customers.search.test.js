@@ -5,8 +5,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNetlifyAdapter } from "../src/data/netlifyAdapter.js";
 import {
+  clientKey,
   customerNameMatches,
   customerPickPatch,
+  foldStrongCustomerGroups,
   jobsForCustomerKey,
   openDocsForCustomer,
   unknownCustomers,
@@ -172,10 +174,53 @@ describe("customerNameMatches + jobsForCustomerKey", () => {
     { id: "b", customer: "izzy Ben shimon", invoiceNo: "251787", clientGroup: "grp1", paid: false },
   ];
 
-  it("izzy matches izzy ben shimon for loose customer URLs", () => {
-    expect(customerNameMatches({ customer: "izzy Ben shimon" }, "izzy")).toBe(true);
-    expect(jobsForCustomerKey(jobs, "c:izzy").map((j) => j.id).sort()).toEqual(["a", "b"]);
+  it("a one-word first name does not match a longer customer name", () => {
+    expect(customerNameMatches({ customer: "izzy Ben shimon" }, "izzy")).toBe(false);
+    expect(customerNameMatches({ customer: "Chaim Wiener" }, "Chaim")).toBe(false);
+    expect(jobsForCustomerKey(jobs, "c:izzy")).toEqual([]);
+    expect(jobsForCustomerKey(jobs, "c:izzy ben shimon").map((j) => j.id).sort()).toEqual(["a", "b"]);
     expect(jobsForCustomerKey(jobs, "g:grp1").map((j) => j.id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("keeps estimate 260700 Chaim Wiener off the Wolf & Lamb card", () => {
+    const wolf = {
+      id: "wolf-1",
+      customer: "Wolf & Lamb",
+      businessName: "Wolf & Lamb",
+      personName: "Chaim",
+      qboCustomerId: "51",
+      phone: "2123171950",
+      email: "Zwuensch1@gmail.com",
+      serviceAddress: "Manhattan",
+      billingAddress: "Manhattan",
+    };
+    const chaim = {
+      id: "local-1791841561130",
+      customer: "Chaim Wiener",
+      businessName: "Chaim Wiener",
+      personName: "Chaim Wiener",
+      estimateNo: "260700",
+      email: "Winnerhome718@gmail.com",
+      phone: "(347) 415-7511",
+      address: "357 New York Ave",
+      serviceAddress: "357 New York Ave",
+      billingAddress: "357 New York Ave",
+    };
+    const onlyChaim = { id: "just-chaim", customer: "Chaim", personName: "Chaim" };
+    const board = [wolf, chaim, onlyChaim];
+    expect(jobsForCustomerKey(board, "q:51").map((j) => j.id)).toEqual(["wolf-1"]);
+    expect(jobsForCustomerKey(board, "c:chaim wiener").map((j) => j.id)).toEqual(["local-1791841561130"]);
+    expect(jobsForCustomerKey(board, "c:chaim").map((j) => j.id)).toEqual(["just-chaim"]);
+    const map = new Map();
+    for (const j of board) {
+      const k = clientKey(j);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(j);
+    }
+    foldStrongCustomerGroups(map);
+    expect(map.get("q:51").map((j) => j.id)).toEqual(["wolf-1"]);
+    expect(map.get("c:chaim wiener").map((j) => j.estimateNo)).toEqual(["260700"]);
+    expect(map.has("c:chaim")).toBe(true);
   });
 });
 
@@ -219,7 +264,7 @@ describe("unknownCustomers (#56 not-in-app filter)", () => {
     expect(jobsForCustomerKey(jobs, "q:1432", { name: "Arthur koptiv" }).map((j) => j.id)).toEqual(["qbo-1"]);
   });
 
-  it("jobsForCustomerKey q: also folds name-matched local jobs missing qboCustomerId (Perfect #201974)", () => {
+  it("jobsForCustomerKey q: does not fold a name-only local job (3 points required)", () => {
     const jobs = [
       { id: "qbo-251761", customer: "The Perfect Management", qboCustomerId: "10", invoiceNo: "251761" },
       {
@@ -228,12 +273,34 @@ describe("unknownCustomers (#56 not-in-app filter)", () => {
         estimateNo: "201974",
         amount: "$9,950",
         _estimateConfirmed: true,
-        // empty qboCustomerId — old generator bug
       },
       { id: "other", customer: "Other Co", qboCustomerId: "99", invoiceNo: "1" },
     ];
     const ids = jobsForCustomerKey(jobs, "q:10").map((j) => j.id).sort();
-    expect(ids).toEqual(["local-est", "qbo-251761"]);
+    expect(ids).toEqual(["qbo-251761"]);
+    expect(jobsForCustomerKey(jobs, "c:the perfect management").map((j) => j.id)).toEqual(["local-est"]);
+  });
+
+  it("jobsForCustomerKey q: folds a local job when name, phone, and email match and the site matches", () => {
+    const jobs = [
+      {
+        id: "qbo-251761",
+        customer: "The Perfect Management",
+        qboCustomerId: "10",
+        phone: "7185551212",
+        email: "office@perfect.example",
+        serviceAddress: "679 Knickerbocker Ave",
+      },
+      {
+        id: "local-est",
+        customer: "The Perfect Management",
+        phone: "(718) 555-1212",
+        email: "office@perfect.example",
+        serviceAddress: "679 Knickerbocker Ave",
+        estimateNo: "201974",
+      },
+    ];
+    expect(jobsForCustomerKey(jobs, "q:10").map((j) => j.id).sort()).toEqual(["local-est", "qbo-251761"]);
   });
 
   it("handles empty / non-array input", () => {

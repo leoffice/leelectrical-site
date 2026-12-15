@@ -221,11 +221,6 @@ export default function JobCard({ job, compact, stackN, onQuickSend, onMarkPaid 
             e.stopPropagation();
           }}
         >
-          {job.phone && (
-            <a href={`tel:${job.phone}`} className="flex-1 text-center text-xs font-bold text-brand bg-brand-soft rounded-lg py-1.5">
-              📞 Call
-            </a>
-          )}
           {job.invoiceNo && !job.paid && onQuickSend && (
             <button className="flex-1 text-xs font-bold text-brand bg-brand-soft rounded-lg py-1.5" onClick={() => onQuickSend(job)}>
               📤 Invoice

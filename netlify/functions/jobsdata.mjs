@@ -245,6 +245,41 @@ export function jobsContentFingerprint(jobs) {
   }
 }
 
+
+function jobSavedAt(job) {
+  const n = Number(job && job._savedAt);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Whole-book set must not roll a later job backward or drop a local row. */
+export function mergeJobsLaterWins(storedJobs, incomingJobs) {
+  const stored = Array.isArray(storedJobs) ? storedJobs : [];
+  const incoming = Array.isArray(incomingJobs) ? incomingJobs : [];
+  const storedById = new Map();
+  for (const job of stored) {
+    if (job && job.id != null) storedById.set(String(job.id), job);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const job of incoming) {
+    if (!job || job.id == null) continue;
+    const id = String(job.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const prev = storedById.get(id);
+    const sAt = jobSavedAt(prev);
+    const iAt = jobSavedAt(job);
+    out.push(prev && sAt && (!iAt || sAt > iAt) ? prev : job);
+  }
+  for (const prev of stored) {
+    if (!prev || prev.id == null) continue;
+    const id = String(prev.id);
+    if (seen.has(id)) continue;
+    if (id.startsWith("local-") || jobSavedAt(prev)) out.push(prev);
+  }
+  return out;
+}
+
 export function jobsListsEqual(a, b) {
   const fa = jobsContentFingerprint(a);
   const fb = jobsContentFingerprint(b);
@@ -288,9 +323,10 @@ export default async (req) => {
       if (jobsListsEqual(doc.jobs, b.jobs) && !doc.request) {
         return json(doc);
       }
-      doc.jobs = b.jobs;
+      doc.jobs = mergeJobsLaterWins(doc.jobs, b.jobs);
       doc.syncedAt = Date.now();
       doc.request = 0;
+      doc.guard = "later-wins";
     } else if (b.op === "merge" && Array.isArray(b.jobs)) {
       // Non-destructive sync (safe alongside manual edits): upsert by id, never
       // delete. User edits live in the ov overlay (state.mjs) and always win at
@@ -334,7 +370,9 @@ export default async (req) => {
     }
   }
   const payload =
-    view === "full" ? { ...doc, view: "full" } : slimJobsDoc(doc, customers);
+    view === "full"
+      ? { ...doc, view: "full", guard: "later-wins" }
+      : { ...slimJobsDoc(doc, customers), guard: "later-wins" };
   // Separate ETag prefix for list vs full so clients don't mix caches.
   // Include customers ts so parent stamps invalidate when QBO hierarchy changes.
   const prefix = view === "full" ? "jf" : `jl${custTs}-`;

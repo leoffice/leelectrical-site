@@ -43,6 +43,49 @@ describe("buildPaymentConfirmEmail", () => {
     expect(html).toContain("$10,000");
     expect(html).toContain("$1,000");
     expect(html).not.toContain("Paid in full");
+    expect(html).toContain("Partial payment");
+  });
+
+  it("shows the full invoice after a second payment", () => {
+    const { html, text } = buildPaymentConfirmEmail({
+      invoiceNo: "260728",
+      invoiceTotal: 13088.43,
+      amountPaid: 7138.43,
+      method: "Zelle",
+      payDate: "2026-11-19",
+      balanceNow: 0,
+      payments: [
+        { date: "2026-11-05", method: "Zelle", amount: 5950 },
+        { date: "2026-11-19", method: "Zelle", amount: 7138.43 },
+      ],
+    });
+    expect(html).toContain("Invoice total");
+    expect(html).toContain("$13,088.43");
+    expect(html).toContain("This payment");
+    expect(html).toContain("$7,138.43");
+    expect(html).toContain("$5,950");
+    expect(html).toContain("Total paid so far");
+    expect(html).toContain("Percent paid");
+    expect(html).toContain("100%");
+    expect(html).toContain("Paid in full");
+    expect(html).not.toContain("Partial payment");
+    expect(text).toContain("Total paid so far: $13,088.43");
+  });
+
+  it("labels the first payment partial and keeps one history row", () => {
+    const { html } = buildPaymentConfirmEmail({
+      invoiceNo: "260728",
+      invoiceTotal: 13088.43,
+      amountPaid: 5950,
+      method: "Zelle",
+      payDate: "2026-11-05",
+      balanceNow: 7138.43,
+      payments: [{ date: "2026-11-05", method: "Zelle", amount: 5950 }],
+    });
+    expect(html).toContain("Partial payment");
+    expect(html).toContain("$7,138.43");
+    expect(html).toContain("45%");
+    expect(html).not.toContain("Paid in full");
   });
 });
 

@@ -26,8 +26,9 @@ import { productName } from "../lib/tenantBranding.js";
 import { useTenantConfig } from "../state/tenant.jsx";
 
 import { fmt$, fmtAmountField, parseAmount, todayStr } from "../lib/format.js";
-import { docStorePdfUrl, openPdfBlob, openPdfUrl, downloadPdfBlob } from "../lib/pdfOpen.js";
-import { canGenerateLocalDoc, docPdfFilename } from "../lib/jobToQbDoc.js";
+import { docStorePdfUrl, openPdfBlob, openPdfUrl, downloadPdfBlob, isMobilePdfHost } from "../lib/pdfOpen.js";
+import { attachmentPreviewPayload } from "../lib/attachmentPreview.js";
+import { canGenerateLocalDoc, docPdfFilename, mapJobToQbDocData } from "../lib/jobToQbDoc.js";
 import { buildInvoicePdfFromJob, buildEstimatePdfFromJob } from "../lib/invoicePdf.js";
 import { linesTotal } from "../lib/qboDoc.js";
 import LocalDocViewer from "./LocalDocViewer.jsx";
@@ -222,6 +223,7 @@ export function useDoSend() {
             pdfB64: pdfB64 || undefined,
             filename,
             extraAttachments,
+            includePrimaryPdf: opts.includePrimaryPdf !== false,
           });
           if (res?.pdfB64) pdfB64 = res.pdfB64;
           if (res?.filename) filename = res.filename;
@@ -330,6 +332,7 @@ export function useDoSend() {
                         viewLink: res.viewLink,
                       }
                     : { ok: false, reason: detail },
+                  includePrimaryPdf: opts.includePrimaryPdf !== false,
                   ...(Array.isArray(opts.attachmentRows)
                     ? {
                         attachments: opts.attachmentRows,
@@ -358,6 +361,7 @@ export function useDoSend() {
                         viewLink: res.viewLink,
                       }
                     : { ok: false, reason: detail },
+                  includePrimaryPdf: opts.includePrimaryPdf !== false,
                   ...(Array.isArray(opts.attachmentRows)
                     ? {
                         attachments: opts.attachmentRows,
@@ -461,7 +465,7 @@ export function MarkPaidSheet({
   const tenantCfg = useTenantConfig();
   const product = productName(tenantCfg);
   const companyLegal =
-    tenantCompany(tenantCfg).name || tenantShortName(tenantCfg) || "BLZ Electric Inc.";
+    tenantCompany(tenantCfg).name || tenantShortName(tenantCfg) || "";
   const needsPick = !jobProp;
   const [reassign, setReassign] = useState(false);
   const [activeJob, setActiveJob] = useState(jobProp || null);
@@ -3213,6 +3217,16 @@ export function PdfStages({ active }) {
 }
 
 /** Open a stored PDF or poll until QuickBooks fetch lands. */
+
+function paperForJob(job, kind) {
+  try {
+    const docKind = kind === "estimate" ? "estimate" : "invoice";
+    return { kind: docKind, data: mapJobToQbDocData(job, docKind) };
+  } catch {
+    return null;
+  }
+}
+
 function useDocPdfView(job, kind, no) {
   const { api, enqueue, showToast } = useStore();
   const [st, setSt] = useState({ phase: "idle", source: null }); // idle|checking|fetching|timeout|error
@@ -3283,6 +3297,20 @@ function useDocPdfView(job, kind, no) {
       showToast("Add line items on this job to build a local PDF — or use View QuickBooks");
       return;
     }
+    const title = (kind === "estimate" ? "Estimate" : "Invoice") + (no ? " #" + no : "");
+    const filename = docPdfFilename(kind, job, no) || `${kind}-${no || "document"}.pdf`;
+    // Phone PDF viewers open a second window and often show the old sheet.
+    // Draw the green invoice on this page instead. No second View tap.
+    if (isMobilePdfHost()) {
+      const paper = paperForJob(job, kind);
+      if (!paper) {
+        setSt({ phase: "error", source: DOC_SOURCE_LOCAL });
+        showToast("Couldn't open the invoice on this phone");
+        return;
+      }
+      openInApp({ paper, title, filename });
+      return;
+    }
     setSt({ phase: "fetching", source: DOC_SOURCE_LOCAL });
     // Build client-side PDF and show in-app (no auto-download).
     try {
@@ -3293,10 +3321,9 @@ function useDocPdfView(job, kind, no) {
         showToast("Couldn't build the PDF on this device — try View QuickBooks");
         return;
       }
-      const filename = docPdfFilename(kind, job, no) || `${kind}-${no || "document"}.pdf`;
       openInApp({
         blob,
-        title: (kind === "estimate" ? "Estimate" : "Invoice") + (no ? " #" + no : ""),
+        title,
         filename,
       });
       showToast("Opening " + label);
@@ -3544,6 +3571,7 @@ export function DocPdfViewButtons({ job, kind, no, compact }) {
     <LocalDocViewer
       blob={viewer.blob || null}
       url={viewer.url || ""}
+      paper={viewer.paper || null}
       title={viewer.title || "Document"}
       filename={viewer.filename || "document.pdf"}
       onClose={() => setViewer(null)}
@@ -3622,6 +3650,17 @@ export function PdfViewer(props) {
 }
 
 /** Send invoice/estimate buttons — horizontal pills (parallel with view buttons). */
+function pickSendSource(kind, pick, setConfirmSend, setSendPick) {
+  // LE Pro send is local-only. Skip the Local-vs-QuickBooks picker so send
+  // never sits on "Opening…" (Levi 2026-10-09).
+  const src = resolveDocSource("qbo", undefined, kind);
+  if (src === "local") {
+    setConfirmSend({ withPay: !!pick?.withPay, docSource: DOC_SOURCE_LOCAL });
+    return;
+  }
+  setSendPick(pick);
+}
+
 export function DocSendButtons({ job, kind, onPickSend, compact }) {
   const due = openBalance(job);
   const label = docKindLabel(kind);
@@ -3900,6 +3939,7 @@ export function PaymentLinkSheet({ job, onClose }) {
             payUrl: url,
             emailPolicy: model.emailPolicy,
             attachmentRows: model.attachmentRows,
+            includePrimaryPdf: model.includePrimaryPdf !== false,
             pdfB64: payPdfB64Ref.current || undefined,
             filename: payPdfFilenameRef.current || undefined,
           });
@@ -4175,6 +4215,7 @@ export function DocSheet({ job, kind, onClose, onEdit, onConvert, onSync }) {
             subject: model.subject,
             emailPolicy: model.emailPolicy,
             attachmentRows: model.attachmentRows,
+            includePrimaryPdf: model.includePrimaryPdf !== false,
           });
           if (result?.ok) {
             void afterSendApprovedClose({ ok: true, onClose });
@@ -4279,7 +4320,7 @@ export function DocSheet({ job, kind, onClose, onEdit, onConvert, onSync }) {
           no={no}
           expanded={expanded}
           onToggleExpand={() => setExpanded((v) => !v)}
-          onPickSend={setSendPick}
+          onPickSend={(pick) => pickSendSource(kind, pick, setConfirmSend, setSendPick)}
           onSync={qboDocsOn && onSync ? onSync : null}
           onEdit={onEdit}
           onDelete={canClearDoc(live, kind) ? () => setConfirmClear(true) : null}
@@ -4382,6 +4423,7 @@ function DocSheetActions({
     <LocalDocViewer
       blob={viewer.blob || null}
       url={viewer.url || ""}
+      paper={viewer.paper || null}
       title={viewer.title || "Document"}
       filename={viewer.filename || "document.pdf"}
       onClose={() => setViewer(null)}
@@ -4458,6 +4500,7 @@ export function QuickSendSheet({ job, onClose, onEdit }) {
             subject: model.subject,
             emailPolicy: model.emailPolicy,
             attachmentRows: model.attachmentRows,
+            includePrimaryPdf: model.includePrimaryPdf !== false,
           });
           if (result?.ok) {
             void afterSendApprovedClose({ ok: true, onClose });
@@ -4495,7 +4538,12 @@ export function QuickSendSheet({ job, onClose, onEdit }) {
         <DocPdfViewButtons job={job} kind="invoice" no={job.invoiceNo} compact />
       ) : null}
       {job.email ? (
-        <DocSendButtons job={job} kind="invoice" onPickSend={setSendPick} compact />
+        <DocSendButtons
+          job={job}
+          kind="invoice"
+          onPickSend={(pick) => pickSendSource("invoice", pick, setConfirmSend, setSendPick)}
+          compact
+        />
       ) : (
         <p className="text-[11px] text-slate-400 text-center mt-2">Add an email to send this invoice.</p>
       )}
@@ -5074,6 +5122,8 @@ export function AttachSheet({ job, onClose }) {
   const [fileLabel, setFileLabel] = useState("");
   const [uploading, setUploading] = useState(false);
   const [search, setSearch] = useState("");
+  const [viewer, setViewer] = useState(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const existing = job.attachments || [];
   const filtered = search.trim()
     ? existing.filter((a) => String(a.name || "").toLowerCase().includes(search.trim().toLowerCase()))
@@ -5225,13 +5275,18 @@ export function AttachSheet({ job, onClose }) {
               <button
                 type="button"
                 className="flex-1 truncate text-left underline decoration-dotted underline-offset-2 text-slate-700 disabled:no-underline disabled:text-slate-400"
-                disabled={!a.url}
-                onClick={() => {
+                disabled={!a.url || previewBusy}
+                onClick={async () => {
+                  if (previewBusy) return;
+                  setPreviewBusy(true);
                   try {
-                    const w = window.open(a.url, "_blank", "noopener,noreferrer");
-                    if (!w) showToast("Allow pop-ups to view attachments");
+                    const payload = await attachmentPreviewPayload(a);
+                    if (payload) setViewer(payload);
+                    else showToast("Couldn't open that file");
                   } catch {
                     showToast("Couldn't open that file");
+                  } finally {
+                    setPreviewBusy(false);
                   }
                 }}
                 title={a.url ? "View " + (a.name || "file") : "No file on this attachment"}
@@ -5243,6 +5298,15 @@ export function AttachSheet({ job, onClose }) {
           ))}
           {!filtered.length ? <p className="text-xs text-slate-400">No matches.</p> : null}
         </div>
+      ) : null}
+      {viewer ? (
+        <LocalDocViewer
+          blob={viewer.blob || null}
+          url={viewer.url || ""}
+          title={viewer.title || "Document"}
+          filename={viewer.filename || "document.pdf"}
+          onClose={() => setViewer(null)}
+        />
       ) : null}
     </Sheet>
   );
@@ -5308,7 +5372,7 @@ export function MenuSheet({ job, onClose, onCombine, onConnect }) {
       <Opt
         icon="📦"
         title="Archive job"
-        note="Moves to the Archive tab; restore anytime"
+        note="Moves to Settings → Archive; restore anytime"
         onClick={() => {
           patchAndSave(job.id, { _archived: true });
           showToast("Archived");

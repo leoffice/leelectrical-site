@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import React from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import StatementSheet from "../src/components/StatementSheet.jsx";
 
 const jobs = [
@@ -17,19 +17,26 @@ const jobs = [
   },
 ];
 
+const sendDocEmailNow = vi.fn(async () => ({ ok: true, sent: true }));
+const showToast = vi.fn();
+
 vi.mock("../src/state/store.jsx", () => ({
   useStore: () => ({
     api: {
-      sendDocEmailNow: vi.fn(async () => ({ ok: true, dryRun: true })),
+      sendDocEmailNow,
     },
     patchAndSave: vi.fn(async () => {}),
-    showToast: vi.fn(),
+    showToast,
   }),
 }));
 
 vi.mock("../src/lib/pdfOpen.js", () => ({
   downloadPdfBlob: vi.fn(),
   openPdfBlob: vi.fn(),
+}));
+
+vi.mock("../src/lib/statementPdf.js", () => ({
+  buildQbStatementPdf: vi.fn(() => new Blob(["%PDF-1.4"], { type: "application/pdf" })),
 }));
 
 describe("StatementSheet", () => {
@@ -85,5 +92,37 @@ describe("StatementSheet", () => {
     );
     fireEvent.click(screen.getByTestId("statement-type-activity"));
     expect(screen.getByTestId("statement-date-range")).toBeTruthy();
+  });
+
+  it("closes optimistically on approve before PDF/send finishes", async () => {
+    let resolveSend;
+    sendDocEmailNow.mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveSend = r;
+        })
+    );
+    const onClose = vi.fn();
+    render(
+      <StatementSheet
+        jobs={jobs}
+        customerName="Test Co"
+        customerEmail="test@example.com"
+        primaryJob={jobs[0]}
+        onClose={onClose}
+      />
+    );
+    fireEvent.click(screen.getByTestId("statement-email"));
+    fireEvent.click(screen.getByTestId("send-confirm-approve"));
+
+    // Approve closes on the ~1s beat even while sendDocEmailNow is still hanging.
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 2500 });
+    await waitFor(() => expect(typeof resolveSend).toBe("function"), { timeout: 2500 });
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringMatching(/Statement sent/i));
+
+    resolveSend({ ok: true, sent: true });
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/Statement sent/i))
+    );
   });
 });

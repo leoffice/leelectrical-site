@@ -43,6 +43,35 @@ export function jobHasPartialService(job) {
   return hasPartialServiceLines(job.invoiceLines) || hasPartialServiceLines(job.items);
 }
 
+// Keep in lockstep with pro-src/src/lib/partialService.js.
+const CONED_ITEM_RE = /(?:^|\b)(?:8\s*)?coned(?:ison)?\s*service\b/i;
+
+export function isConedServiceItem(name) {
+  return CONED_ITEM_RE.test(String(name || ""));
+}
+
+function lineIsConedServiceItem(ln) {
+  if (!ln || typeof ln !== "object") return false;
+  return (
+    isConedServiceItem(ln.itemName) ||
+    isConedServiceItem(ln.item) ||
+    isConedServiceItem(ln.name)
+  );
+}
+
+export function jobHasConedServiceItem(job) {
+  if (!job || typeof job !== "object") return false;
+  const lines = []
+    .concat(Array.isArray(job.invoiceLines) ? job.invoiceLines : [])
+    .concat(Array.isArray(job.items) ? job.items : []);
+  return lines.some(lineIsConedServiceItem);
+}
+
+/** Partial Service OR a ConEd service-call item — refund block required. */
+export function jobNeedsConedRefundEmail(job) {
+  return jobHasPartialService(job) || jobHasConedServiceItem(job);
+}
+
 /** Ensure the customer message carries the refund block (idempotent, top). */
 export function withConedRefundInstructions(body) {
   const text = String(body || "");

@@ -7,6 +7,15 @@ import { lineAmount, linesTotal } from "./qboDoc.js";
 import { buildEstimatePdfFromJob, buildInvoicePdfFromJob } from "./invoicePdf.js";
 import { resolveBillToAddress } from "./docBillTo.js";
 
+/** Qty 0 and lines marked optional start unchecked on the accept page. */
+export function lineIncludedByDefault(ln) {
+  if (!ln) return false;
+  if (ln.on === 0 || ln.optional === 1 || ln.optional === true || ln.checked === false) return false;
+  if (ln.qty == null || ln.qty === "") return true;
+  const q = Number(ln.qty);
+  return !(Number.isFinite(q) && q === 0);
+}
+
 export function isEstimateLanding(data) {
   if (!data) return false;
   if (data.k === "i" || data.kind === "invoice") return false;
@@ -96,7 +105,7 @@ export function buildInvoiceJobFromPayload(data) {
         .map((ln) => ({
           itemName: String(ln.itemName || "").trim(),
           description: String(ln.description || ln.itemName || work).trim(),
-          qty: Number(ln.qty) > 0 ? Number(ln.qty) : 1,
+          qty: ln.qty == null || ln.qty === "" ? 1 : Number(ln.qty) || 0,
           unitPrice: Number(ln.unitPrice) || lineAmount(ln) || 0,
         }))
     : [];
@@ -220,7 +229,7 @@ export async function buildDepositInvoicePdfB64(data, opts = {}) {
   return { ok: true, pdfB64, job, invoiceNo: job.invoiceNo, amount: job.amount };
 }
 
-export async function postEstimateAction({ code, action, pdfB64, invoiceNo, depositPct, officeOnly }) {
+export async function postEstimateAction({ code, action, pdfB64, invoiceNo, depositPct, officeOnly, lines }) {
   const res = await fetch(`${functionsBase()}/estimate-action`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -231,6 +240,7 @@ export async function postEstimateAction({ code, action, pdfB64, invoiceNo, depo
       invoiceNo: invoiceNo || undefined,
       depositPct: depositPct != null ? depositPct : undefined,
       officeOnly: !!officeOnly,
+      lines: Array.isArray(lines) ? lines : undefined,
     }),
   });
   const data = await res.json().catch(() => ({}));

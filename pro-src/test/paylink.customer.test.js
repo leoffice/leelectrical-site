@@ -157,13 +157,13 @@ describe("jobsForCustomerKey", () => {
     { id: "4", customer: "Other Person" },
     { id: "5", customer: "Archived", _archived: true },
   ];
-  it("g: key gathers grouped jobs + same-name loose jobs", () => {
+  it("g: key does not pull a name-only job onto the group", () => {
     const got = jobsForCustomerKey(jobs, "g:g1").map((j) => j.id).sort();
-    expect(got).toEqual(["1", "2", "3"]);
+    expect(got).toEqual(["1", "2"]);
   });
-  it("c: key with a folded-in name resolves to the group", () => {
+  it("c: key keeps a name-only job on its own card", () => {
     const got = jobsForCustomerKey(jobs, "c:meir kabakov").map((j) => j.id).sort();
-    expect(got).toEqual(["1", "2", "3"]);
+    expect(got).toEqual(["3"]);
   });
   it("c: key for a standalone customer", () => {
     expect(jobsForCustomerKey(jobs, "c:other person").map((j) => j.id)).toEqual(["4"]);

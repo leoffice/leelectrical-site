@@ -43,8 +43,10 @@ export {
 
 export {
   CONED_FORM_A_PAGE1_FIELDS,
+  CONED_FORM_A_PART_C_FIELDS,
   CONED_FORM_A_TEXT_SIZE,
   resolveConedPage1Values,
+  resolveConedPartCValues,
   loadConedSourcePdfBytes,
   fillConedFormAPdfBytes,
 } from "./fillConedFormA.js";

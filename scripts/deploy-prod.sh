@@ -121,8 +121,13 @@ rsync -aL "$REPO/node_modules/"       "$STAGE/node_modules/"
 
 # --- Deploy (run from the stage cwd so Pages Functions compile from it) ---
 BUNDLE="$(grep -oE 'assets/index-[^"]+\.js' "$STAGE/app/pro/index.html" | head -1)"
-SWVER="$(grep -m1 -oE 'le-pro-v[0-9]+' "$STAGE/app/pro/sw.js")"
+SWVER="$(grep -m1 -oE 'const CACHE = "[^"]+"' "$STAGE/app/pro/sw.js")"
 echo "▸ bundle $BUNDLE  ($SWVER)"
+# Older-copy guard (2026-10-21). An ancestor of cf-native can still be the August app.
+# --hotfix does not skip this. Preview branches are not checked here.
+if ! node "$HOME/.hermes/bin/le-pro-deploy-guard.cjs" --dir "$STAGE" --branch "$BRANCH" --project "$PROJECT"; then
+  exit 8
+fi
 ( cd "$STAGE" && CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID" npx wrangler pages deploy "$STAGE" \
     --project-name "$PROJECT" --branch "$BRANCH" --commit-dirty=true )
 

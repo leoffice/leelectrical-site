@@ -1,5 +1,5 @@
-// NetlifyStoreAdapter — the DEFAULT, working-today backend.
-// Talks to the existing Netlify Functions used by the dashboards:
+// Live store adapter — the DEFAULT, working-today backend.
+// Talks to the existing app APIs used by the dashboards:
 //   jobsdata  base jobs synced from QuickBooks/Calendar (POST op:request = fresh pull)
 //   state     user-edit overlay { ov: { [jobId]: patch } }
 //   command   durable command bus (queued/working/done/failed/needs_approval)
@@ -9,6 +9,7 @@
 //   iterate   nudges Dispatch to look at the message
 import { deepMerge, isPlainObject, mergeJobs } from "./merge.js";
 import { functionsBase } from "../lib/functionsBase.js";
+import { notePerf } from "../lib/perfLog.js";
 import { authHeader } from "../lib/session.js";
 import { emailKeyHeader } from "../lib/emailSendAuth.js";
 import { buildInvoicePdfFromJob, buildEstimatePdfFromJob } from "../lib/invoicePdf.js";
@@ -65,7 +66,7 @@ async function authedHeaders(extra) {
 
 /**
  * Parse a fetch Response as JSON without leaking SPA HTML as
- * `Unexpected token '<'` (Levi 2026-09-01). Cloudflare/Netlify can return a
+ * `Unexpected token '<'` (Levi 2026-09-01). Cloudflare can return a
  * 200 HTML shell when a function path misses during deploy — treat that as a
  * clear reachability error so the red banner stays readable.
  */
@@ -87,7 +88,11 @@ async function readJson(res, path) {
       throw new Error(`${label}: server returned a web page instead of data`);
     }
     try {
-      return text ? JSON.parse(text) : null;
+      if (!text) return null;
+      const t0 = typeof performance !== "undefined" ? performance.now() : 0;
+      const data = JSON.parse(text);
+      if (t0) notePerf("json:" + label, performance.now() - t0, { bytes: text.length });
+      return data;
     } catch (e) {
       const msg = String((e && e.message) || e);
       if (/Unexpected token/.test(msg)) {
@@ -239,7 +244,7 @@ export function createNetlifyAdapter() {
   // clobber each other's keys (e.g. convert-to-job writes the new job and
   // the _sasTickets mark back-to-back). Serialize them per adapter.
   let saveQ = Promise.resolve();
-  // ts of our latest state POST. Netlify Blobs is eventually consistent, so a
+  // ts of our latest state POST. The blob store is eventually consistent, so a
   // GET right after our own write can return the PREVIOUS snapshot — merging
   // into that (saveJob) or rendering it (refresh) silently reverts edits.
   let lastWriteTs = 0;
@@ -493,6 +498,7 @@ export function createNetlifyAdapter() {
           kind,
           job: slimJob,
           extraAttachments: extraAttachments.length ? extraAttachments : undefined,
+          includePrimaryPdf: opts.includePrimaryPdf !== false,
           email: String(opts.email || job?.email || "").trim(),
           includePaymentLink: isApplication || isStatement ? false : opts.includePaymentLink !== false,
           pdfB64,
@@ -724,7 +730,7 @@ export function createNetlifyAdapter() {
       }
     },
 
-    /** Google Places-style address completions (needs GOOGLE_PLACES_API_KEY on Netlify). */
+    /** Google Places-style address completions (needs GOOGLE_PLACES_API_KEY on the live host). */
     async suggestAddresses(q) {
       try {
         const query = String(q || "").trim();

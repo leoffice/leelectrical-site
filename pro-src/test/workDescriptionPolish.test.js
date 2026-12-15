@@ -135,7 +135,7 @@ describe("workDescriptionPolish", () => {
       skipLearning: true,
     });
     const rows = out.split("\n");
-    expect(rows[0]).toBe("Electrical work:");
+    expect(rows[0]).toBe("Electrical work — dedicated circuits:");
     expect(out).not.toMatch(/The following is the description/i);
     expect(out).not.toMatch(/I don't/i);
     expect(out).not.toMatch(/Price includes labor and materials/i);
@@ -146,6 +146,16 @@ describe("workDescriptionPolish", () => {
       "• Install 5 dedicated circuits / lines on the same floor (~150 ft of cable)",
     ]);
     expect(out).toContain("Work performed in accordance with NEC and applicable local code requirements");
+  });
+
+  it("keeps Price includes labor and materials only when Levi wrote it", () => {
+    const withPrice =
+      DEDICATED_LINES_ROUGH.replace(/\.{3,}$/, ".") + " Price includes labor and materials.";
+    const out = polishWorkDescription(withPrice, "professional", { skipLearning: true });
+    expect(out).toContain("Price includes labor and materials.");
+    expect(out.split("\n").find((r) => /Price includes labor and materials/i.test(r))).not.toMatch(/^• /);
+    const bare = polishWorkDescription(DEDICATED_LINES_ROUGH, "professional", { skipLearning: true });
+    expect(bare).not.toMatch(/Price includes labor and materials/i);
   });
 
   it("stripMetaFluff drops description preamble only", () => {
@@ -166,7 +176,7 @@ describe("workDescriptionPolish", () => {
   it("prefers a saved Levi edit on the next polish of similar rough notes", async () => {
     const raw = DEDICATED_LINES_ROUGH;
     const edited =
-      "Electrical work:\n• Remove existing equipment\n• Install 5 dedicated circuits on floor 2 (~150 ft)\nWork performed in accordance with NEC and applicable local code requirements.";
+      "Electrical work — dedicated circuits:\n• Remove existing equipment\n• Install 5 dedicated circuits on floor 2 (~150 ft)\nWork performed in accordance with NEC and applicable local code requirements.";
     await savePolishLearningEntry({
       raw,
       polished: "Electrical work:\n• We are going to remove…",

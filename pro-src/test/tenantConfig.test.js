@@ -140,7 +140,7 @@ describe("route stripping — the golden rule", () => {
       for (const to of navTos) expect(paths).toContain(to);
       // And every gateable registered route has a nav link (core routes aside).
       for (const p of paths) {
-        if (p === "/job/:id" || p === "/customer/:key") continue;
+        if (p === "/job/:id" || p === "/customer/:key" || p === "/archive") continue;
         if (p.startsWith("/projects/")) continue; // detail route, no own link
         expect(navTos).toContain(p);
       }

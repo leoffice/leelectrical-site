@@ -15,7 +15,7 @@ import { CONED_FORM_A_SOURCE_PDF } from "./conedFormA.js";
 import { clampConedUnit } from "./conedUnit.js";
 
 /** Productization §9 — force readable text size on every filled Form A field. */
-export const CONED_FORM_A_TEXT_SIZE = 11;
+export const CONED_FORM_A_TEXT_SIZE = 12;
 
 /** AcroForm field names on page 1 of the official PDF. */
 export const CONED_FORM_A_PAGE1_FIELDS = {
@@ -48,6 +48,53 @@ export const CONED_FORM_A_PAGE1_FIELDS = {
   accessZip: "Zip_3",
   accessPhone: "Telephone No",
 };
+
+
+/** AcroForm names on page 3, Part C (prior / existing account). Confirmed on the official PDF. */
+export const CONED_FORM_A_PART_C_FIELDS = {
+  name: "Name_4",
+  accountNumber: "Acct No",
+  address: "Address_4",
+  unit: "Part Supply FloorOffice Apartment_4",
+  city: "TownCity_4",
+  zip: "Zip_4",
+};
+
+function digitsAccount(v) {
+  const raw = String(v || "").replace(/^#/, "").trim();
+  const digits = raw.replace(/\D/g, "");
+  return digits.length >= 5 ? digits : "";
+}
+
+/**
+ * Part C — prior account. Account number is meters[].account or the office
+ * wizard priorAccountNumber. Never the customer's name.
+ * Name, street, Part Supply (PLP / 2R), city, and ZIP come from the job.
+ */
+export function resolveConedPartCValues(answers = {}) {
+  const a = answers || {};
+  const acct = digitsAccount(
+    a.priorAccountNumber || a.meterAccount || a.accountNumber || ""
+  );
+  const name = String(a.priorAccountName || a.accountName || "").trim();
+  const address = String(
+    a.priorAccountAddress || a.serviceAddress || a.serviceStreet || a.billingAddress || ""
+  ).trim();
+  const unit = clampConedUnit(a.serviceUnit || a.unit || a.partSupply || "");
+  const city = String(a.serviceCity || a.billingCity || a.priorAccountCity || "").trim();
+  const zip = String(a.priorAccountZip || a.serviceZip || a.billingZip || "").trim();
+  // Only write Part C when there is a prior account number to map.
+  if (!acct) return {};
+  const out = {
+    [CONED_FORM_A_PART_C_FIELDS.accountNumber]: acct,
+  };
+  if (name) out[CONED_FORM_A_PART_C_FIELDS.name] = name;
+  if (address) out[CONED_FORM_A_PART_C_FIELDS.address] = address;
+  if (unit) out[CONED_FORM_A_PART_C_FIELDS.unit] = unit;
+  if (city) out[CONED_FORM_A_PART_C_FIELDS.city] = city;
+  if (zip) out[CONED_FORM_A_PART_C_FIELDS.zip] = zip;
+  return out;
+}
 
 /**
  * Resolve service / billing / mailing lines from app answers into PDF values.
@@ -191,7 +238,10 @@ export async function fillConedFormAPdfBytes({ answers = {}, sourceBytes } = {})
   const { PDFDocument, StandardFonts } = await import("pdf-lib");
   const doc = await PDFDocument.load(raw, { ignoreEncryption: true, updateMetadata: false });
   const form = doc.getForm();
-  const values = resolveConedPage1Values(answers);
+  const values = {
+    ...resolveConedPage1Values(answers),
+    ...resolveConedPartCValues(answers),
+  };
 
   let font = null;
   try {

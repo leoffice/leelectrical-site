@@ -1,7 +1,7 @@
 // Trap hardware back on home tabs; close overlays first; double-back to exit.
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useStoreData, useStoreEdit } from "../state/store.jsx";
+import { useStoreData, useStoreEdit, useNewJob } from "../state/store.jsx";
 import { useLiveEdit } from "./LiveEditProvider.jsx";
 import {
   detailBackTarget,
@@ -38,8 +38,9 @@ export default function AppBackHandler() {
   const nav = useNavigate();
   const data = useStoreData();
   const edit = useStoreEdit();
+  const newJobState = useNewJob();
   // Merge into a ref so popstate handlers see latest without rebinding on every keystroke.
-  const store = { ...data, ...edit, jobs: edit.jobs, rawJobs: edit.rawJobs };
+  const store = { ...data, ...edit, ...newJobState, jobs: edit.jobs, rawJobs: edit.rawJobs };
   const live = useLiveEdit();
   const prevPathRef = useRef(loc.pathname);
   const lastRootBackRef = useRef(0);

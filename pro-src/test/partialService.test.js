@@ -12,8 +12,11 @@ import {
   PARTIAL_SERVICE_INITIAL_RATE,
   buildPartialServiceLines,
   hasPartialServiceLines,
+  isConedServiceItem,
   isPartialServiceProduct,
+  jobHasConedServiceItem,
   jobHasPartialService,
+  jobNeedsConedRefundEmail,
   withConedRefundInstructions,
 } from "../src/lib/partialService.js";
 import { defaultDocEmailBody, buildSendDocConfirm } from "../src/lib/sendDocConfirm.js";
@@ -122,6 +125,52 @@ describe("Con Ed refund block in the customer email", () => {
 
   it("normal invoice email body has NO refund block", () => {
     expect(defaultDocEmailBody(normalJob(), "invoice")).not.toContain(CONED_REFUND_MARKER);
+  });
+
+  it("a ConEd service-call item self-populates the refund block on invoice send", () => {
+    const j = {
+      id: "J-CE-1",
+      customer: "Mendel Cohen",
+      email: "m@x.com",
+      invoiceNo: "251910",
+      invoiceLines: [
+        {
+          itemName: "8 Coned Service:8 Coned Service",
+          description: "Coned ticket — main service entrance",
+          qty: 1,
+          unitPrice: 210,
+        },
+      ],
+    };
+    expect(isConedServiceItem("8 Coned Service:8 Coned Service")).toBe(true);
+    expect(isConedServiceItem("8 Coned Service:Followup visit")).toBe(true);
+    expect(isConedServiceItem("Service call:Service call")).toBe(false);
+    expect(isConedServiceItem("filing paperwork with Con Edison")).toBe(false);
+    expect(jobHasConedServiceItem(j)).toBe(true);
+    expect(jobNeedsConedRefundEmail(j)).toBe(true);
+    expect(jobHasPartialService(j)).toBe(false);
+    const body = defaultDocEmailBody(j, "invoice");
+    expect(body).toContain(CONED_REFUND_INSTRUCTIONS);
+    expect(body.indexOf(CONED_REFUND_MARKER)).toBeLessThan(body.indexOf("The PDF is attached"));
+    // Estimates never get it, even when the lines are a ConEd item.
+    expect(defaultDocEmailBody({ ...j, estimateNo: "25510" }, "estimate")).not.toContain(
+      CONED_REFUND_MARKER
+    );
+    // Mentioning Con Edison in a description is not a ConEd item.
+    const filing = {
+      customer: "Peretz",
+      invoiceNo: "251911",
+      invoiceLines: [
+        {
+          itemName: "7 Plans and Permits:Load Letter",
+          description: "Filing paperwork with Con Edison",
+          qty: 1,
+          unitPrice: 500,
+        },
+      ],
+    };
+    expect(jobNeedsConedRefundEmail(filing)).toBe(false);
+    expect(defaultDocEmailBody(filing, "invoice")).not.toContain(CONED_REFUND_MARKER);
   });
 
   it("estimates never get the refund block, even with partial lines around", () => {

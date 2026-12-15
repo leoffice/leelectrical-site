@@ -27,6 +27,7 @@ export default function LetterQuestionnaireSheet({
   initialTypeId = "",
   initialDraft = null,
   docAttachments = [],
+  hint = "",
   onClose,
   onSave,
 }) {
@@ -204,8 +205,8 @@ export default function LetterQuestionnaireSheet({
   return (
     <Sheet title="Letter on letterhead" onClose={onClose} wide>
       <p className="text-sm text-slate-500 mb-3" data-testid="letter-q-hint">
-        Pick the letter type, answer the questions, preview, then approve. The letter goes out with
-        the invoice when you send.
+        {hint ||
+          "Pick the letter type, answer the questions, preview, then approve. Review it on Job information and attach it to the estimate or invoice from there."}
       </p>
 
       {/* Type toggles */}

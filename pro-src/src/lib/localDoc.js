@@ -5,7 +5,7 @@ import { functionsBase } from "./functionsBase.js";
 
 export const PDF_GENERATE_STAGES = ["Checking", "Generating PDF", "Ready"];
 
-/** Ask Netlify to generate + store a local PDF from job data. */
+/** Ask the app API to generate + store a local PDF from job data. */
 export async function requestLocalDocGenerate(job, kind = "invoice") {
   const res = await fetch(`${functionsBase()}/generate-doc`, {
     method: "POST",

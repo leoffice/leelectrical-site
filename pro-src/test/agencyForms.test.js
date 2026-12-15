@@ -18,6 +18,8 @@ import {
   buildApplicationDraft,
   toggleMulti,
   resolveConedPage1Values,
+  resolveConedPartCValues,
+  CONED_FORM_A_PART_C_FIELDS,
   fillConedFormAPdfBytes,
   clampConedUnit,
 } from "../src/lib/agencyForms/index.js";
@@ -161,6 +163,53 @@ describe("agency form engine", () => {
     expect(d.answers.a).toBe(1);
   });
 });
+
+
+  it("maps meter account number onto Part C Acct No, not the customer name", async () => {
+    const values = resolveConedPartCValues({
+      accountName: "Gilad Baazel",
+      priorAccountNumber: "#012699282",
+      serviceAddress: "1783 Bedford Ave",
+      serviceUnit: "PLP",
+      serviceCity: "Brooklyn",
+      serviceZip: "11225",
+    });
+    expect(values[CONED_FORM_A_PART_C_FIELDS.accountNumber]).toBe("012699282");
+    expect(values[CONED_FORM_A_PART_C_FIELDS.name]).toBe("Gilad Baazel");
+    expect(values[CONED_FORM_A_PART_C_FIELDS.address]).toBe("1783 Bedford Ave");
+    expect(values[CONED_FORM_A_PART_C_FIELDS.unit]).toBe("PLP");
+    expect(values[CONED_FORM_A_PART_C_FIELDS.zip]).toBe("11225");
+    expect(values.Name).toBeUndefined();
+
+    const bytes = await fillConedFormAPdfBytes({
+      answers: {
+        accountName: "Gilad Baazel",
+        priorAccountNumber: "014208692",
+        serviceAddress: "1783 Bedford Ave",
+        serviceUnit: "2R",
+        serviceCity: "Brooklyn",
+        serviceZip: "11225",
+        serviceSameAsBilling: true,
+        billingAddress: "1783 Bedford Ave",
+        billingCity: "Brooklyn",
+        billingZip: "11225",
+        mailingSame: true,
+        phone: "7185551212",
+        email: "Mispar1llc@gmail.com",
+        controlsAccess: true,
+      },
+    });
+    const { PDFDocument } = await import("pdf-lib");
+    const doc = await PDFDocument.load(bytes);
+    const form = doc.getForm();
+    expect(form.getTextField("Name").getText()).toBe("Gilad Baazel");
+    expect(form.getTextField("Acct No").getText()).toBe("014208692");
+    expect(form.getTextField("Name_4").getText()).toBe("Gilad Baazel");
+    expect(form.getTextField("Address_4").getText()).toBe("1783 Bedford Ave");
+    expect(form.getTextField("Part Supply FloorOffice Apartment_4").getText()).toBe("2R");
+    expect(form.getTextField("Zip_4").getText()).toBe("11225");
+    expect(form.getTextField("Name").getText()).not.toBe("014208692");
+  }, 20000);
 
 describe("paperwork Con Edison progress label", () => {
   it("uses Con Edison progress toggle name", async () => {

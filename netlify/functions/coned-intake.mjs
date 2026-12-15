@@ -70,6 +70,9 @@ export function buildApplyLink({ token, jobId, prefill = {}, meters = [] } = {})
     email: s(prefill.email),
     contactName: s(prefill.contactName) || s(prefill.customer),
     businessName: s(prefill.businessName),
+    ...(s(prefill.priorAccountNumber)
+      ? { priorAccountNumber: s(prefill.priorAccountNumber).replace(/^#/, "") }
+      : {}),
     meters: (Array.isArray(meters) ? meters : [])
       .slice(0, 12)
       .map((m) => ({

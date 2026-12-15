@@ -162,12 +162,12 @@ export function isValidAbaRouting(routing) {
 
 /**
  * Staff authorization language for ACH/check Process (NACHA-style WEB/PPD consent).
- * Customer must have authorized BLZ Electric to debit the account for this invoice amount.
+ * Customer must have authorized the tenant company to debit the account for this invoice amount.
  */
 export const ACH_AUTH_LETTER = {
   title: "Customer ACH authorization",
   body:
-    "The customer (or their agent) authorizes BLZ Electric Inc. to initiate a one-time electronic debit " +
+    "The customer (or their agent) authorizes the company to initiate a one-time electronic debit " +
     "from the bank account identified below for the invoice amount shown. This is not a card charge. " +
     "Authorization is given by signed letter, email, voided check, or recorded verbal consent on file " +
     "for this job. The customer may contact the office to dispute an unauthorized debit.",

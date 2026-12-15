@@ -5,6 +5,7 @@ import { DOC_SOURCE_LOCAL, DOC_SOURCE_QBO } from "./docSource.js";
 import { activeTenantConfig, productName } from "./tenantBranding.js";
 import { isChangeOrderJob } from "./changeOrder.js";
 import { normalizeEmail } from "./customers.js";
+import { jobNeedsConedRefundEmail, withConedRefundInstructions } from "./partialService.js";
 
 const s = (v) => (v == null ? "" : String(v).trim());
 
@@ -184,7 +185,14 @@ export function defaultDocEmailBody(job, kind, { withPay = false, payUrl = "" } 
     brand(),
     activeTenantConfig().profile?.website || ""
   );
-  return lines.join("\n");
+  let body = lines.join("\n");
+  // ConEd service-call item (or Partial Service) → refund instructions
+  // self-populate in the compose box. Estimates never get this block.
+  // Email body only — the PDF renderer does not read this string.
+  if (kind === "invoice" && jobNeedsConedRefundEmail(job)) {
+    body = withConedRefundInstructions(body);
+  }
+  return body;
 }
 
 /** Attachment filename shown on the confirm sheet. */

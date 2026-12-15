@@ -212,12 +212,16 @@ export function findEventForInsight(insight, job, events) {
       });
       if (byLoc) return byLoc;
     }
-    if (sameTime.length === 1) return sameTime[0];
     const insp = sameTime.find(isEmailAppt);
-    return insp || sameTime[0];
+    // Exact clock time alone is not enough — an unrelated meeting at 10:30
+    // must not mark a Con Ed inspection as already_on_calendar.
+    if (insp) return insp;
+    return null;
   }
 
   // Same calendar day fallback (time may have been floored/adjusted).
+  // Require location or inspection-keyword match — never a random same-day event
+  // (Levi 2026-08-25: Aug 31 1337 President inspection matched "keep accounts active").
   const day = dt.slice(0, 10);
   const sameDay = list.filter((e) => evStart(e).slice(0, 10) === day);
   if (!sameDay.length) return null;
@@ -230,8 +234,7 @@ export function findEventForInsight(insight, job, events) {
     });
     if (byLoc) return byLoc;
   }
-  const insp = sameDay.find(isEmailAppt);
-  return insp || sameDay[0];
+  return sameDay.find(isEmailAppt) || null;
 }
 
 /**

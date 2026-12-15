@@ -2,7 +2,7 @@
 import { parseInvoiceFromMemo } from "./zelleReconcile.js";
 import { paymentAutofillPatch } from "./paymentAutofill.js";
 import { todayStr } from "./format.js";
-import { DEFAULT_PROFILE, depositBanksFromProfile } from "./tenantProfile.js";
+import { LE_PROFILE, depositBanksFromProfile } from "./tenantProfile.js";
 import { activeTenantConfig } from "./tenantBranding.js";
 
 /**
@@ -15,12 +15,12 @@ export function getDepositBanks(profile) {
   try {
     return depositBanksFromProfile(activeTenantConfig()?.profile);
   } catch {
-    return depositBanksFromProfile(DEFAULT_PROFILE);
+    return depositBanksFromProfile(LE_PROFILE);
   }
 }
 
 /** @deprecated Prefer getDepositBanks() — seed list for the LE tenant only. */
-export const DEPOSIT_BANKS = [...DEFAULT_PROFILE.depositBanks];
+export const DEPOSIT_BANKS = [...LE_PROFILE.depositBanks];
 
 /** Parse "check", "zelle", or "zell" from a chat message. */
 export function parsePaymentMethodHint(text) {

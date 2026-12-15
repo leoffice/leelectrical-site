@@ -24,6 +24,7 @@ import {
   spokenDocs,
   spokenPhone,
   spokenWindowsLine,
+  shortAddress,
   dialWasMiss,
 } from "../../../netlify/functions/lib/helenIntake.mjs";
 
@@ -37,6 +38,7 @@ const ADMIN_PIN = "77070";
 const HELEN_DID = "+13203857608";
 const LEVI_DID = "+12196140913";
 const TWILIO_DID = "+19208161747";
+const OFFICE_CIDS = new Set(["7185941850"]);
 const XFER_TTL_MS = 180000;
 const memXfer = new Map();
 const TOOL_OPS = new Set([
@@ -48,6 +50,9 @@ const TOOL_OPS = new Set([
   "save",
   "save_lead",
   "savelead",
+  "leave_message",
+  "takemessage",
+  "message",
   "list",
   "appointments",
   "listappointments",
@@ -78,6 +83,10 @@ const TOOL_OPS = new Set([
   "from",
 ]);
 const TONE_URL = "https://sdk.twilio.com/js/client/sounds/releases/1.0.0/outgoing.mp3";
+const OFFICE_EMAIL = "office@leelectrical.us";
+const BLAND_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+let helenInboundCache = { at: 0, data: null };
 const BILLING_OPS = new Set([
   "create",
   "create_customer",
@@ -177,6 +186,82 @@ async function enqueueCmd(command) {
   }
 }
 
+async function emailOfficeMessage(body) {
+  const name = realPersonName(body.name || body.customerName || "") || "Caller";
+  const phone = digits(body.phone || body.phone_number || body.from || "");
+  const spoken = phone ? spokenPhone(phone) : "";
+  const address = String(body.address || "").trim();
+  const msg = String(body.message || body.notes || body.issue || "").trim();
+  const lines = [
+    "Phone message (Helen — Levi did not pick up)",
+    "",
+    `Name: ${name}`,
+    phone ? `Phone: ${spoken} (${phone})` : "Phone: unknown",
+    address ? `Address: ${address}` : "",
+    "",
+    "Message:",
+    msg || "(no notes)",
+  ].filter((line, i, arr) => line !== "" || (i > 0 && arr[i - 1] !== ""));
+  return enqueueCmd({
+    type: "send_customer_email",
+    lane: "deterministic",
+    jobId: "helen-message",
+    idempotencyKey: `helen-msg-${phone || "nophone"}-${Date.now()}`,
+    payload: {
+      email: OFFICE_EMAIL,
+      subject: `Phone message: ${name}${phone ? " " + phone : ""}`,
+      message: lines.join("\n"),
+    },
+  });
+}
+
+async function maybeEmailMissedTransfer(env, body) {
+  const d = digits(body.phone || body.phone_number || body.from || "");
+  const msg = String(body.message || body.notes || body.issue || "").trim();
+  if (!d || !msg || !env || !env.HELEN_XFER) return;
+  try {
+    const want = await env.HELEN_XFER.get("take_msg:" + d);
+    if (!want) return;
+    await emailOfficeMessage(body);
+    await env.HELEN_XFER.delete("take_msg:" + d);
+  } catch {
+    /* save still works */
+  }
+}
+
+async function handleLeaveMessage(body, env) {
+  const msg = String(body.message || body.notes || body.issue || "").trim();
+  if (!msg) {
+    return json({
+      ok: false,
+      message: "Ask what the message is, then call LeaveMessage again.",
+    });
+  }
+  const enq = await emailOfficeMessage(body);
+  try {
+    await helen("save", {
+      ...body,
+      issue: msg,
+      notes: msg,
+    });
+  } catch {
+    /* email is the main path */
+  }
+  const d = digits(body.phone || body.phone_number || body.from || "");
+  if (d && env && env.HELEN_XFER) {
+    try {
+      await env.HELEN_XFER.delete("take_msg:" + d);
+    } catch {
+      /* ignore */
+    }
+  }
+  return json({
+    ok: true,
+    emailed: !!(enq && enq.ok),
+    message: "Got it. I'll make sure Levi gets the message.",
+  });
+}
+
 function realPersonName(n) {
   const s = String(n || "").trim();
   if (!s) return "";
@@ -197,6 +282,7 @@ function enhanceLookup(body) {
     isManagementCompany: mgmt,
     management: mgmt,
     skipEmailBilling: mgmt || !!body.skipEmailBilling,
+    transfer_return: false,
   };
 }
 
@@ -314,14 +400,30 @@ async function handleManage(body) {
   return json({ ok: false, error: "unknown_action", message: "Use list, edit, delete, or color." });
 }
 
+function isOfficeDid(phone) {
+  const d = digits(phone);
+  return !d || d === digits(TWILIO_DID) || d === digits(HELEN_DID);
+}
+
 async function resolveCallerId(env, body = {}) {
+  try {
+    const data = await twilioGet(env, "Calls.json?Status=in-progress&PageSize=20");
+    const ins = (data.calls || []).filter(
+      (c) => c.to === TWILIO_DID && !isOfficeDid(c.from) && !sameLineAsLevi(c.from),
+    );
+    ins.sort((a, b) => Date.parse(b.start_time || 0) - Date.parse(a.start_time || 0));
+    if (ins[0] && ins[0].from) return `+1${digits(ins[0].from)}`;
+  } catch {
+    /* fall through */
+  }
   let phone = String(body.phone || body.caller_id || body.from || body.phone_number || "").trim();
-  if (!digits(phone) || digits(phone) === digits(TWILIO_DID) || digits(phone) === digits(HELEN_DID)) {
+  if (isOfficeDid(phone)) {
     const live = await getLive(env, phone);
-    if (live && live.from) phone = live.from;
+    if (live && live.from && !isOfficeDid(live.from)) phone = live.from;
   }
   const d = digits(phone);
-  return d ? `+1${d}` : "";
+  if (!d || isOfficeDid(d) || sameLineAsLevi(d)) return "";
+  return `+1${d}`;
 }
 
 async function handleCallerId(body, env) {
@@ -339,15 +441,111 @@ async function handleCallerId(body, env) {
   });
 }
 
-async function handleLookupAddress(body) {
-  const q = String(body.address || body.q || body.query || body.street || "").trim();
-  if (q.length < 4) {
-    return json({
-      ok: false,
-      found: false,
-      message: "Need a street number and street name.",
-    });
+const US_STATE_NAMES = {
+  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California",
+  CO: "Colorado", CT: "Connecticut", DE: "Delaware", DC: "District of Columbia",
+  FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois",
+  IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana",
+  ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota",
+  MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada",
+  NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York",
+  NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon",
+  PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota",
+  TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia",
+  WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
+};
+
+function isZipCode(s) {
+  return /^\d{5}(-\d{4})?$/.test(String(s || "").trim());
+}
+
+function parseAddressParts(body = {}) {
+  let zip = String(body.zip || body.postal || body.postalcode || body.postal_code || "")
+    .replace(/\D/g, "")
+    .slice(0, 5);
+  let state = String(body.state || "").trim();
+  let city = String(body.city || body.borough || "").trim();
+  let unit = String(body.unit || body.apt || body.apartment || body.suite || "").trim();
+  if (isZipCode(unit)) unit = "";
+  let street = String(body.street || body.address || body.q || body.query || body.text || "").trim();
+  const extra = [street, city, state, zip].filter(Boolean).join(", ");
+  const zipM = extra.match(/\b(\d{5})(?:-\d{4})?\b/);
+  if (!zip && zipM) zip = zipM[1];
+  const stateKeys = Object.keys(US_STATE_NAMES);
+  const stateAbbr = extra.match(new RegExp(`\\b(${stateKeys.join("|")})\\b`, "i"));
+  const stateName = extra.match(
+    new RegExp(`\\b(${Object.values(US_STATE_NAMES).join("|")})\\b`, "i"),
+  );
+  if (!state) {
+    if (stateAbbr) state = stateAbbr[1].toUpperCase();
+    else if (stateName) {
+      const hit = Object.entries(US_STATE_NAMES).find(
+        ([, n]) => n.toLowerCase() === stateName[1].toLowerCase(),
+      );
+      if (hit) state = hit[0];
+    }
+  } else if (state.length > 2) {
+    const hit = Object.entries(US_STATE_NAMES).find(
+      ([, n]) => n.toLowerCase() === state.toLowerCase(),
+    );
+    state = hit ? hit[0] : state.slice(0, 2).toUpperCase();
+  } else {
+    state = state.toUpperCase();
   }
+  let work = street;
+  if (zip) work = work.replace(new RegExp(`,?\\s*${zip}(?:-\\d{4})?\\b`), "");
+  if (state) {
+    work = work.replace(new RegExp(`,?\\s*\\b${state}\\b`, "i"), "");
+    const stName = US_STATE_NAMES[state] || "";
+    if (stName) work = work.replace(new RegExp(`,?\\s*\\b${stName}\\b`, "i"), "");
+  }
+  work = work.replace(/,+\s*$/, "").trim();
+  if (!city && work.includes(",")) {
+    const parts = work.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      city = parts[parts.length - 1];
+      work = parts.slice(0, -1).join(", ");
+    }
+  }
+  if (!city) {
+    const suf = work.match(
+      /^(\d+\s+.+?\b(?:avenue|ave|street|st|place|pl|road|rd|blvd|boulevard|drive|dr|court|ct|lane|ln|way|terrace|ter|parkway|pkwy|circle|cir|highway|hwy)\.?)\s+([A-Za-z][A-Za-z .'-]+)$/i,
+    );
+    if (suf) {
+      work = suf[1].trim();
+      city = suf[2].trim();
+    }
+  }
+  const aptM = work.match(/\b(?:apt|apartment|unit|suite|ste)\.?\s*#?\s*([A-Za-z0-9-]+)\b/i);
+  if (aptM && !isZipCode(aptM[1])) {
+    if (!unit) unit = aptM[1];
+    work = work.replace(aptM[0], "").replace(/,\s*,/g, ",").trim();
+  }
+  street = work.replace(/,+\s*$/, "").replace(/\s+/g, " ").trim();
+  city = city.replace(/\s+/g, " ").trim();
+  return { street, city, state, zip, unit };
+}
+
+function composeAddress(p) {
+  const bits = [p.street];
+  if (p.unit && !isZipCode(p.unit)) bits.push(`Unit ${p.unit}`);
+  if (p.city) bits.push(p.city);
+  if (p.state) bits.push(p.state);
+  let line = bits.filter(Boolean).join(", ");
+  if (p.zip) line = line ? `${line} ${p.zip}` : p.zip;
+  return line.replace(/\s+/g, " ").trim();
+}
+
+function nycLikely(p) {
+  if (p.state && p.state !== "NY") return false;
+  if (p.zip && !/^(100|101|102|103|104|111|112|113|114|116)\d{2}$/.test(p.zip)) return false;
+  if (p.city && /hillside|newark|jersey|elizabeth|union|teaneck|chantilly|paterson|passaic|hackensack/i.test(p.city)) {
+    return false;
+  }
+  return !p.state || p.state === "NY";
+}
+
+async function nycGeosearch(q) {
   const url =
     "https://geosearch.planninglabs.nyc/v2/autocomplete?text=" +
     encodeURIComponent(q) +
@@ -356,32 +554,21 @@ async function handleLookupAddress(body) {
   try {
     const r = await fetch(url, { headers: { accept: "application/json" } });
     data = await r.json();
-  } catch (err) {
-    return json({
-      ok: false,
-      found: false,
-      message: "Address lookup failed. Ask city, borough, and zip.",
-    });
+  } catch {
+    return null;
   }
   const feats = Array.isArray(data.features) ? data.features : [];
   const hits = feats
     .map((f) => {
-      const p = (f && f.properties) || {};
-      const line = String(p.label || "")
+      const prop = (f && f.properties) || {};
+      const line = String(prop.label || "")
         .replace(/, USA$/i, "")
         .trim();
-      const zip = String(p.postalcode || p.pad || "").trim();
-      const borough = String(p.borough || p.neighbourhood || "").trim();
-      const house = String(p.housenumber || "").trim();
-      const street = String(p.street || "").trim();
-      const spoken = [line, zip && zip.length === 5 ? zip : ""]
-        .filter(Boolean)
-        .join(", ");
+      const zip = String(prop.postalcode || prop.pad || "").trim();
+      const borough = String(prop.borough || prop.neighbourhood || "").trim();
       return {
         line,
-        spoken,
-        house,
-        street,
+        spoken: [line, zip && zip.length === 5 ? zip : ""].filter(Boolean).join(", "),
         borough,
         zip,
         city: borough || "New York",
@@ -389,18 +576,71 @@ async function handleLookupAddress(body) {
       };
     })
     .filter((h) => h.line);
-  const best = hits[0] || null;
+  return hits[0] || null;
+}
+
+async function handleLookupAddress(body) {
+  const p = parseAddressParts(flattenBody(body));
+  if (!p.street || p.street.replace(/\d/g, "").trim().length < 2) {
+    return json({
+      ok: false,
+      found: false,
+      message: "Need a street number and street name.",
+    });
+  }
+  let nyc = null;
+  if (nycLikely(p)) {
+    nyc = await nycGeosearch(p.street);
+    if (
+      nyc &&
+      p.city &&
+      nyc.city &&
+      !String(nyc.city).toLowerCase().includes(p.city.toLowerCase()) &&
+      !p.city.toLowerCase().includes(String(nyc.borough || "").toLowerCase())
+    ) {
+      nyc = null;
+    }
+  }
+  if (nyc) {
+    return json({
+      ok: true,
+      found: true,
+      address: nyc.line,
+      spoken: nyc.spoken,
+      zip: nyc.zip,
+      city: nyc.city,
+      state: "NY",
+      unit: p.unit || "",
+      message: `Confirm: ${nyc.spoken}`,
+    });
+  }
+  const composed = composeAddress(p);
+  if (p.city || p.zip) {
+    return json({
+      ok: true,
+      found: true,
+      composed: true,
+      address: composed,
+      spoken: composed,
+      zip: p.zip,
+      city: p.city,
+      state: p.state,
+      unit: p.unit || "",
+      message: `Confirm: ${composed}. A 5-digit number is the zip, not a unit. Do not guess a different city.`,
+    });
+  }
   return json({
     ok: true,
-    found: !!best,
-    address: best ? best.line : "",
-    spoken: best ? best.spoken : "",
-    zip: best ? best.zip : "",
-    borough: best ? best.borough : "",
-    candidates: hits.slice(0, 3),
-    message: best
-      ? `Confirm: ${best.spoken}`
-      : "No match. Ask city or borough and zip.",
+    found: false,
+    composed: false,
+    address: p.street,
+    spoken: p.street,
+    zip: p.zip || "",
+    city: p.city || "",
+    state: p.state || "",
+    unit: p.unit || "",
+    need_city_zip: true,
+    message: `I have ${p.street}. Ask the city, state, and zip. Do not guess a city. A 5-digit number is the zip, not a unit.`,
   });
 }
 
@@ -408,12 +648,23 @@ async function handleTool(body, env) {
   const flat = flattenBody(body);
   const op = String(flat.op || flat.action || "").toLowerCase();
   if (op === "lookup" || op === "") {
-    let phone = String(flat.phone || flat.caller_id || flat.from || flat.phone_number || "").trim();
-    if (!digits(phone) || digits(phone) === digits(TWILIO_DID) || digits(phone) === digits(HELEN_DID)) {
-      const live = await getLive(env, phone);
-      if (live && live.from) phone = live.from;
+    let phone = await resolveCallerId(env, flat);
+    if (!phone) {
+      return json({
+        ok: true,
+        found: false,
+        name: "",
+        address: "",
+        phone: "",
+        caller_id: "",
+        callerId: "",
+        spoken_caller_id: "",
+        spoken_confirm: "",
+        name_unknown: true,
+        message: "Ask their name. Use the name they say. Do not guess a name. Never say homeowner.",
+      });
     }
-    if (phone) flat.phone = phone;
+    flat.phone = phone;
     const result = await helen("lookup", flat);
     const enhanced = enhanceLookup(result.body || {});
     if (enhanced.found && !enhanced.spoken_invoices) {
@@ -429,6 +680,9 @@ async function handleTool(body, env) {
           .slice(0, 8);
         enhanced.invoices = invoices;
         enhanced.spoken_invoices = spokenDocs(invoices);
+        if (!enhanced.issue && invoices[0]) {
+          enhanced.issue = invoices[0].spoken || invoices[0].title || invoices[0].address || "";
+        }
       } catch {
         /* lookup still useful without docs */
       }
@@ -437,11 +691,29 @@ async function handleTool(body, env) {
     if (env && env.HELEN_XFER && d) {
       try {
         const ctxRaw = await env.HELEN_XFER.get("ctx:" + d);
-        if (ctxRaw) {
-          const ctx = JSON.parse(ctxRaw);
+        const pull = await env.HELEN_XFER.get("pullback:" + d);
+        // pullback alone is enough — missing ctx used to skip transfer_return entirely.
+        if (pull) {
+          let ctx = {};
+          if (ctxRaw) {
+            try {
+              ctx = JSON.parse(ctxRaw) || {};
+            } catch {
+              ctx = {};
+            }
+          }
           enhanced.transfer_return = true;
           enhanced.context = ctx;
           if (ctx.issue && !enhanced.issue) enhanced.issue = ctx.issue;
+          if (ctx.name && !enhanced.name) enhanced.name = realPersonName(ctx.name);
+          if (ctx.address && !enhanced.address) enhanced.address = ctx.address;
+          enhanced.message =
+            "Same caller, back from a transfer. Do not greet from scratch. Do not say owner. Say: we can't get a hold of him. Can I take a message? Take the message, then SaveCallerNotes or LeaveMessage. Keep talking. Do not hang up.";
+          try {
+            await env.HELEN_XFER.delete("pullback:" + d);
+          } catch {
+            /* ignore */
+          }
         }
       } catch {
         /* ignore */
@@ -450,19 +722,32 @@ async function handleTool(body, env) {
     enhanced.caller_id = phone;
     enhanced.callerId = phone;
     enhanced.spoken_caller_id = spokenPhone(phone);
-    enhanced.spoken_confirm = spokenConfirm({
-      found: enhanced.found,
-      name: enhanced.name,
-      address: enhanced.address,
-      callerId: phone,
-      byName: !!(flat.name && enhanced.found),
-    });
+    if (enhanced.transfer_return) {
+      enhanced.spoken_confirm = "";
+    } else {
+      enhanced.spoken_confirm = spokenConfirm({
+        found: enhanced.found,
+        name: enhanced.name,
+        address: enhanced.address,
+        callerId: phone,
+        byName: !!(flat.name && enhanced.found),
+      });
+      if (enhanced.found && !enhanced.name) {
+        const place = shortAddress(enhanced.address);
+        enhanced.message = place
+          ? `No name on file. Ask their name first. Then: are you calling regarding ${place}, or is this a new service? Never say homeowner.`
+          : "No name on file. Ask their name. Never say homeowner.";
+      }
+    }
     return json(enhanced, result.status >= 400 ? result.status : 200);
   }
   if (op === "caller_id" || op === "callerid" || op === "from") {
     return handleCallerId(flat, env);
   }
   if (op === "slots" || op === "checkslots") return handleSlots(flat);
+  if (op === "leave_message" || op === "takemessage" || op === "message") {
+    return handleLeaveMessage(flat, env);
+  }
   if (op === "book" || op === "bookappointment" || op === "save" || op === "save_lead" || op === "savelead") {
     const nm = realPersonName(flat.name || flat.customerName || "");
     const ph = digits(flat.phone || flat.phone_number || "");
@@ -511,9 +796,11 @@ async function handleTool(body, env) {
           /* ignore */
         }
       }
+      await maybeEmailMissedTransfer(env, flat);
       return json(body, result.status >= 400 ? result.status : 200);
     }
     const result = await helen(op, flat);
+    await maybeEmailMissedTransfer(env, flat);
     return json(result.body || {}, result.status >= 400 ? result.status : 200);
   }
   if (op === "list" || op === "appointments" || op === "listappointments") return handleList(flat);
@@ -757,6 +1044,27 @@ function digits(n) {
   return String(n || "").replace(/\D/g, "").slice(-10);
 }
 
+function callerRole(from) {
+  const d = digits(from);
+  if (d === digits(LEVI_DID)) return "levi";
+  if (OFFICE_CIDS.has(d)) return "office";
+  return "customer";
+}
+
+function helenOpeners(from) {
+  const role = callerRole(from);
+  if (role === "levi") {
+    return {
+      first_sentence: "Hi Levi, how can I help you?",
+      request_data: { caller_role: "levi", known_name: "Levi" },
+    };
+  }
+  if (role === "office") {
+    return { first_sentence: "Hi.", request_data: { caller_role: "office" } };
+  }
+  return { request_data: { caller_role: "customer" } };
+}
+
 function twilioAuth(env) {
   return btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`);
 }
@@ -764,13 +1072,18 @@ function twilioAuth(env) {
 async function twilioForm(env, path, params) {
   const sid = env && env.TWILIO_ACCOUNT_SID;
   if (!sid || !env.TWILIO_AUTH_TOKEN) return { error: "no_twilio_secret" };
+  const body = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (Array.isArray(v)) v.forEach((item) => body.append(k, String(item)));
+    else if (v != null && v !== "") body.append(k, String(v));
+  }
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/${path}`, {
     method: "POST",
     headers: {
       Authorization: `Basic ${twilioAuth(env)}`,
       "content-type": "application/x-www-form-urlencoded",
     },
-    body: new URLSearchParams(params),
+    body,
   });
   return r.json().catch(() => ({}));
 }
@@ -812,10 +1125,38 @@ async function getLive(env, phone) {
   }
 }
 
+function conferenceRows(data) {
+  return Array.isArray(data && data.conferences) ? data.conferences : [];
+}
+
+function conferenceName(c) {
+  return String((c && (c.friendly_name || c.friendlyName || c.sid)) || "");
+}
+
+async function conferenceByName(env, conf) {
+  if (!conf) return null;
+  const q = `FriendlyName=${encodeURIComponent(conf)}&Status=in-progress`;
+  const liveRows = conferenceRows(await twilioGet(env, `Conferences.json?${q}`));
+  const live = liveRows.find((c) => String(c.status) === "in-progress") || liveRows[0];
+  if (live) return live;
+  const anyRows = conferenceRows(
+    await twilioGet(env, `Conferences.json?FriendlyName=${encodeURIComponent(conf)}`),
+  );
+  return (
+    anyRows.find((c) => ["in-progress", "init"].includes(String(c.status || ""))) ||
+    anyRows[0] ||
+    null
+  );
+}
+
+async function anyHelenConference(env) {
+  const rows = conferenceRows(await twilioGet(env, "Conferences.json?Status=in-progress"));
+  return rows.find((c) => /^helen/i.test(conferenceName(c))) || null;
+}
+
 async function conferenceLive(env, conf) {
-  if (!conf) return false;
-  const c = await twilioGet(env, `Conferences/${conf}.json`);
-  return String(c.status || "") === "in-progress";
+  const c = await conferenceByName(env, conf);
+  return !!(c && ["in-progress", "init"].includes(String(c.status || "")));
 }
 
 async function dialConference(env, { to, conf, timeout }) {
@@ -828,13 +1169,317 @@ async function dialConference(env, { to, conf, timeout }) {
   });
 }
 
-async function addConferenceParticipant(env, { conf, to, from, timeout, amdUrl }) {
-  const fromE164 = digits(from) && digits(from) !== digits(TWILIO_DID) ? `+1${digits(from)}` : TWILIO_DID;
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function conferenceParticipantCount(env, conf) {
+  const row = await conferenceByName(env, conf);
+  const sid = row && row.sid;
+  if (!sid) return 0;
+  const data = await twilioGet(env, `Conferences/${sid}/Participants.json?PageSize=20`);
+  return (data.participants || []).length;
+}
+
+async function pickupHelenSoon(env, live) {
+  const conf = live && live.conf;
+  if (!env || !conf) return;
+  let placed = null;
+  try {
+    placed = await inviteKarenHelen(env, live);
+  } catch {
+    placed = null;
+  }
+  const callId =
+    (placed && (placed.call_id || placed.callId || placed.c_id || (placed.data && placed.data.call_id))) || "";
+  const bad = !placed || placed.status === "error" || placed.errors;
+  if (!bad) {
+    for (let i = 0; i < 24; i++) {
+      await sleep(500);
+      if (await conferenceHasTwo(env, conf)) return;
+    }
+    if (callId) await blandStop(env, callId);
+    await sleep(1200);
+    if (await conferenceHasTwo(env, conf)) return;
+  }
+  if (await conferenceHasTwo(env, conf)) return;
+  let extraSid = "";
+  try {
+    const created = await dialConference(env, { to: HELEN_DID, conf, timeout: 60 });
+    extraSid = (created && (created.sid || created.call_sid)) || "";
+  } catch {
+    return;
+  }
+  for (let i = 0; i < 12; i++) {
+    await sleep(400);
+    const n = await conferenceParticipantCount(env, conf);
+    // Primary Helen already in: kill the backup dial so it cannot join later (dual-Helen).
+    if (n >= 2 && extraSid) {
+      try {
+        await hangupCall(env, extraSid);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (n >= 2) return;
+  }
+  if (extraSid && (await conferenceHasTwo(env, conf))) {
+    try {
+      await hangupCall(env, extraSid);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function conferenceSid(env, conf) {
+  const row = await conferenceByName(env, conf);
+  return (row && row.sid) || "";
+}
+
+
+async function hangExtraHelenIfDual(env, conf) {
+  if (!env || !conf) return;
+  const row = await conferenceByName(env, conf);
+  const sid = row && row.sid;
+  if (!sid) return;
+  const data = await twilioGet(env, `Conferences/${sid}/Participants.json?PageSize=20`);
+  const parts = data.participants || [];
+  if (parts.length < 3) return;
+  // Caller + two Helens (or Levi + extras): hang the newest non-customer muted/unmuted Helen-like leg beyond 2 total keep.
+  // Prefer hanging callSids that are not the oldest two participants.
+  const sorted = [...parts].sort((a, b) => String(a.date_created || "").localeCompare(String(b.date_created || "")));
+  for (const p of sorted.slice(2)) {
+    const callSid = p.call_sid || p.callSid || p.sid;
+    if (callSid) {
+      try {
+        await hangupCall(env, callSid);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+async function setHelenMuted(env, live, muted) {
+  if (!live || !live.conf || !live.helenSid) return;
+  const sid = await conferenceSid(env, live.conf);
+  if (!sid) return;
+  await twilioForm(env, `Conferences/${sid}/Participants/${live.helenSid}.json`, {
+    Muted: muted ? "true" : "false",
+  });
+}
+
+function conferenceWaitTwiml(conf, origin, { endOnExit = true } = {}) {
+  if (!conf) return null;
+  const wait = `${origin}/twilio/hold?k=${encodeURIComponent(KEY)}`;
+  return twiml(
+    `<Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="${endOnExit ? "true" : "false"}" beep="false" waitUrl="${xmlEsc(wait)}" waitMethod="GET">${xmlEsc(conf)}</Conference></Dial>`,
+  );
+}
+
+function resumeConferenceTwiml(live, origin) {
+  const conf = (live && (live.xfer || live.conf)) || "";
+  return conferenceWaitTwiml(conf, origin, { endOnExit: true });
+}
+
+async function liveFromMiss(env, params) {
+  const kv = env && env.HELEN_XFER;
+  const conf = String((params && params.conf) || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  const sid = String((params && params.CallSid) || "").trim();
+  if (kv && conf) {
+    try {
+      const raw = await kv.get("xfer:" + conf);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      /* fall through */
+    }
+  }
+  if (kv && sid) {
+    try {
+      const raw = await kv.get("leg:" + sid);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      /* fall through */
+    }
+  }
+  return (await getLive(env, "")) || (await getLive(env, (params && (params.From || params.from)) || ""));
+}
+
+async function markTakeMessage(env, from) {
+  const d = digits(from);
+  if (!env || !env.HELEN_XFER || !d) return;
+  try {
+    await env.HELEN_XFER.put("pullback:" + d, "1", { expirationTtl: 180 });
+    await env.HELEN_XFER.put("take_msg:" + d, "1", { expirationTtl: 900 });
+  } catch {
+    /* ignore */
+  }
+}
+
+async function helenCallLive(env, helenSid) {
+  if (!helenSid) return false;
+  const c = await twilioGet(env, `Calls/${helenSid}.json`);
+  return ["in-progress", "ringing", "queued"].includes(String((c && c.status) || ""));
+}
+
+async function getHelenInbound(env) {
+  if (helenInboundCache.data && Date.now() - helenInboundCache.at < 60000) return helenInboundCache.data;
+  const key = env && env.BLAND_API_KEY;
+  if (!key) return null;
+  const r = await fetch("https://api.bland.ai/v1/inbound/+13203857608", {
+    headers: { authorization: `Bearer ${key}`, "User-Agent": BLAND_UA },
+  });
+  const data = await r.json().catch(() => null);
+  if (data && data.prompt) helenInboundCache = { at: Date.now(), data };
+  return data;
+}
+
+async function blandStop(env, callId) {
+  const key = env && env.BLAND_API_KEY;
+  if (!key || !callId) return;
+  try {
+    await fetch(`https://api.bland.ai/v1/calls/${callId}/stop`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "User-Agent": BLAND_UA },
+    });
+  } catch {
+    /* slot may free on its own */
+  }
+}
+
+async function conferenceHasTwo(env, conf) {
+  const row = await conferenceByName(env, conf);
+  const sid = row && row.sid;
+  if (!sid) return false;
+  const data = await twilioGet(env, `Conferences/${sid}/Participants.json?PageSize=20`);
+  return (data.participants || []).length >= 2;
+}
+
+async function inviteKarenHelen(env, live) {
+  const key = env && env.BLAND_API_KEY;
+  if (!key || !live || !live.conf) return null;
+  const inbound = await getHelenInbound(env);
+  if (!inbound || !inbound.prompt) return null;
+  if (env.HELEN_XFER) {
+    try {
+      await env.HELEN_XFER.put(
+        "expect_helen",
+        JSON.stringify({
+          conf: live.conf,
+          customer: digits(live.from),
+          parentSid: live.parentSid || "",
+        }),
+        { expirationTtl: 90 },
+      );
+    } catch {
+      /* join still works via conf:live */
+    }
+  }
+  const open = helenOpeners(live.from);
+  const body = {
+    phone_number: TWILIO_DID,
+    voice: "Karen",
+    model: "enhanced",
+    task: inbound.prompt,
+    tools: inbound.tools || [],
+    webhook: inbound.webhook,
+    record: true,
+    max_duration: inbound.max_duration || 30,
+    temperature: inbound.temperature,
+    interruption_threshold: inbound.interruption_threshold || 200,
+    background_track: inbound.background_track,
+    voice_settings: inbound.voice_settings,
+    pronunciation_guide: inbound.pronunciation_guide,
+    keywords: inbound.keywords,
+    language: inbound.language || "en-US",
+    timezone: inbound.timezone || "America/New_York",
+    wait_for_greeting: false,
+    dynamic_data: inbound.dynamic_data,
+    request_data: { ...(inbound.request_data || {}), ...open.request_data },
+  };
+  if (open.first_sentence) body.first_sentence = open.first_sentence;
+  const r = await fetch("https://api.bland.ai/v1/calls", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+      "User-Agent": BLAND_UA,
+    },
+    body: JSON.stringify(body),
+  });
+  return r.json().catch(() => ({}));
+}
+
+async function ensureHelenInConf(env, live, conf) {
+  if (!env || !conf) return live;
+  if (live && live.helenSid && (await helenCallLive(env, live.helenSid))) {
+    await setHelenMuted(env, live, false);
+    return live;
+  }
+  const next = { ...(live || {}), conf };
+  await putLive(env, next);
+  try {
+    await inviteKarenHelen(env, next);
+  } catch {
+    await dialConference(env, { to: HELEN_DID, conf, timeout: 60 });
+  }
+  return next;
+}
+
+async function pullParentToHelen(env, live, origin) {
+  if (!env) return false;
+  let parentSid = live && live.parentSid;
+  if (!parentSid) {
+    const parent = await findLiveParent(env, (live && live.from) || "");
+    parentSid = parent && parent.sid;
+  }
+  if (!parentSid) return false;
+  const kv = env.HELEN_XFER;
+  if (kv) {
+    try {
+      const already = await kv.get("pulled:" + parentSid);
+      if (already) return true;
+      await kv.put("pulled:" + parentSid, "1", { expirationTtl: 120 });
+    } catch {
+      /* continue */
+    }
+  }
+  await markTakeMessage(env, live && live.from);
+  const parkedIn = (live && live.xfer) || "";
+  const conf = parkedIn || (live && live.conf) || "";
+  await ensureHelenInConf(env, live, conf);
+  if (parkedIn) return true;
+  const wait = `${origin}/twilio/hold?k=${encodeURIComponent(KEY)}`;
+  const fromRaw = (live && live.from) || TWILIO_DID;
+  const inner = conf
+    ? `<Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" waitUrl="${xmlEsc(wait)}" waitMethod="GET">${xmlEsc(conf)}</Conference></Dial>`
+    : `<Dial callerId="${xmlEsc(fromRaw)}" timeout="60" answerOnBridge="true"><Number>${HELEN_DID}</Number></Dial>`;
+  await twilioForm(env, `Calls/${parentSid}.json`, {
+    Twiml: `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`,
+  });
+  return true;
+}
+
+async function dropHelenLive(env, from) {
+  const live = await getLive(env, from);
+  if (live && live.helenSid) await hangupCall(env, live.helenSid);
+}
+
+async function addConferenceParticipant(env, { conf, to, from, timeout, amdUrl, statusUrl }) {
+  const fromE164 =
+    digits(from) && digits(from) !== digits(TWILIO_DID) && digits(from) !== digits(HELEN_DID)
+      ? `+1${digits(from)}`
+      : "";
+  if (!fromE164) return {};
+  const confSid = await conferenceSid(env, conf);
+  if (!confSid) return {};
   const params = {
     To: to,
     From: fromE164,
-    EarlyMedia: "true",
-    Timeout: String(timeout || 12),
+    EarlyMedia: "false",
+    Timeout: String(timeout || 20),
     Beep: "false",
     StartConferenceOnEnter: "true",
     EndConferenceOnExit: "false",
@@ -846,20 +1491,42 @@ async function addConferenceParticipant(env, { conf, to, from, timeout, amdUrl }
     params.AsyncAmdStatusCallback = amdUrl;
     params.AsyncAmdStatusCallbackMethod = "POST";
   }
-  let created = await twilioForm(env, `Conferences/${conf}/Participants.json`, params);
-  if (created && (created.sid || created.call_sid)) return created;
-  if (fromE164 !== TWILIO_DID) {
-    created = await twilioForm(env, `Conferences/${conf}/Participants.json`, {
-      ...params,
-      From: TWILIO_DID,
-    });
+  if (statusUrl) {
+    params.StatusCallback = statusUrl;
+    params.StatusCallbackMethod = "POST";
+    params.StatusCallbackEvent = ["initiated", "ringing", "answered", "completed"];
   }
-  return created || {};
+  const created = await twilioForm(env, `Conferences/${confSid}/Participants.json`, params);
+  if (created && (created.sid || created.call_sid)) return created;
+  return {};
+}
+
+async function findLiveParent(env, from) {
+  const data = await twilioGet(env, "Calls.json?Status=in-progress&PageSize=20");
+  const calls = data.calls || [];
+  const wantFrom = digits(from);
+  return (
+    calls.find((c) => c.to === TWILIO_DID && (!wantFrom || digits(c.from) === wantFrom)) ||
+    calls.find((c) => c.to === TWILIO_DID) ||
+    null
+  );
 }
 
 async function hangupCall(env, callSid) {
   if (!callSid) return;
   await twilioForm(env, `Calls/${callSid}.json`, { Status: "completed" });
+}
+
+async function kickConferenceParticipant(env, conf, callSid) {
+  const confSid = await conferenceSid(env, conf);
+  if (!confSid || !callSid) return false;
+  const sid = env && env.TWILIO_ACCOUNT_SID;
+  if (!sid || !env.TWILIO_AUTH_TOKEN) return false;
+  const r = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${sid}/Conferences/${confSid}/Participants/${callSid}.json`,
+    { method: "DELETE", headers: { Authorization: `Basic ${twilioAuth(env)}` } },
+  );
+  return r.ok || r.status === 204;
 }
 
 async function waitHuman(env, callSid, ms = 14000) {
@@ -954,11 +1621,73 @@ async function twilioRedirectToLevi(env, from) {
     calls.find((c) => c.to === TWILIO_DID) ||
     null;
   if (!parent || !parent.sid) return { ok: false, error: "no_live_twilio_call", n: calls.length };
+  if (String(parent.status) !== "in-progress") return { ok: false, error: "parent_not_live" };
   if (sameLineAsLevi(parent.from || from)) return { ok: false, error: "same_line" };
-  const caller = xmlEsc(parent.from || (wantFrom ? `+1${wantFrom}` : TWILIO_DID));
+  let callerRaw = parent.from || (wantFrom ? `+1${wantFrom}` : "");
+  if (!digits(callerRaw) || digits(callerRaw) === digits(TWILIO_DID) || digits(callerRaw) === digits(HELEN_DID)) {
+    callerRaw = wantFrom ? `+1${wantFrom}` : "";
+  }
+  if (!digits(callerRaw) || digits(callerRaw) === digits(TWILIO_DID) || digits(callerRaw) === digits(HELEN_DID)) {
+    return { ok: false, error: "no_real_caller_id" };
+  }
   const origin = "https://le-helen-hook.office-108.workers.dev";
-  const twiml = `<Response><Play>${TONE_URL}</Play><Dial callerId="${caller}" timeout="25" answerOnBridge="true" action="${origin}/twilio/levi-after?k=${encodeURIComponent(KEY)}" method="POST"><Number>${LEVI_DID}</Number></Dial></Response>`;
-  const body = new URLSearchParams({ Twiml: twiml });
+  const live = await getLive(env, from);
+  await setHelenMuted(env, live, true);
+  if (live && live.helenSid) {
+    try {
+      await hangupCall(env, live.helenSid);
+    } catch {
+      /* parent Dial still rings 219 */
+    }
+  }
+  const packed = { ...(live || {}), from: callerRaw, parentSid: parent.sid, origin };
+  delete packed.xfer;
+  await putLive(env, packed);
+  // Keep the caller in the Helen conference so waitUrl (the song) plays
+  // while 219 rings. Kick+parent-Dial is what leaked 219 ringback. REST
+  // From=customer can fail; then kick and Dial with answerOnBridge (silence,
+  // original CID) instead of ringback.
+  const conf = (live && live.conf) || `helen${String(parent.sid).replace(/[^A-Za-z0-9]/g, "").slice(-24)}`;
+  packed.conf = conf;
+  packed.helenSid = "";
+  await putLive(env, packed);
+  const screenUrl = `${origin}/twilio/screen?k=${encodeURIComponent(KEY)}&conf=${encodeURIComponent(conf)}`;
+  const statusUrl = `${origin}/twilio/levi-leg?k=${encodeURIComponent(KEY)}&conf=${encodeURIComponent(conf)}`;
+  const amdUrl = `${origin}/twilio/amd?k=${encodeURIComponent(KEY)}`;
+  const created = await twilioForm(env, "Calls.json", {
+    To: LEVI_DID,
+    From: callerRaw,
+    Url: screenUrl,
+    Method: "POST",
+    Timeout: "25",
+    StatusCallback: statusUrl,
+    StatusCallbackEvent: ["initiated", "ringing", "answered", "completed"],
+    StatusCallbackMethod: "POST",
+    MachineDetection: "Enable",
+    MachineDetectionTimeout: "5",
+    AsyncAmd: "true",
+    AsyncAmdStatusCallback: amdUrl,
+    AsyncAmdStatusCallbackMethod: "POST",
+  });
+  const childSid = (created && (created.sid || created.call_sid)) || "";
+  if (childSid) {
+    if (env.HELEN_XFER) {
+      try {
+        await env.HELEN_XFER.put("leg:" + childSid, JSON.stringify({ ...packed, leviSid: childSid }), {
+          expirationTtl: 180,
+        });
+        await env.HELEN_XFER.put("xfer:" + conf, JSON.stringify({ ...packed, leviSid: childSid }), {
+          expirationTtl: 180,
+        });
+      } catch {
+        /* ring still works */
+      }
+    }
+    return { ok: true, status: 200, callSid: childSid, via: "conf-hold" };
+  }
+  const kicked = await kickConferenceParticipant(env, conf, parent.sid);
+  if (kicked) return { ok: true, status: 200, callSid: parent.sid, via: "conf-kick" };
+  const url = `${origin}/twilio/dial-levi?k=${encodeURIComponent(KEY)}`;
   const upd = await fetch(
     `https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls/${parent.sid}.json`,
     {
@@ -967,11 +1696,42 @@ async function twilioRedirectToLevi(env, from) {
         Authorization: `Basic ${auth}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body,
+      body: new URLSearchParams({ Url: url, Method: "POST" }),
     },
   );
   const updJson = await upd.json().catch(() => ({}));
-  return { ok: upd.ok, status: upd.status, callSid: parent.sid, twilio: updJson.status || updJson.message };
+  if (!upd.ok) {
+    return { ok: false, status: upd.status, callSid: parent.sid, error: updJson.message || "dial_failed" };
+  }
+  return { ok: true, status: 200, callSid: parent.sid, via: "parent-url" };
+}
+
+async function helenBackOnMiss(env, params, origin) {
+  const from = (params && (params.From || params.from)) || "";
+  const live = await liveFromMiss(env, params || {});
+  const parentSid = (live && live.parentSid) || "";
+  if (env && env.HELEN_XFER && parentSid) {
+    try {
+      const already = await env.HELEN_XFER.get("pulled:" + parentSid);
+      if (already) return { ok: true, via: "already" };
+      await env.HELEN_XFER.put("pulled:" + parentSid, "1", { expirationTtl: 120 });
+    } catch {
+      /* still pull Helen */
+    }
+  }
+  await markTakeMessage(env, (live && live.from) || from);
+  const conf =
+    (live && live.conf) ||
+    String((params && params.conf) || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  if (!conf) return { ok: false };
+  await ensureHelenInConf(env, { ...(live || {}), from: (live && live.from) || from, conf, origin }, conf);
+  // After pullback, drop any leftover backup Helen dial so transfer_return is a single Helen.
+  try {
+    await hangExtraHelenIfDual(env, conf);
+  } catch {
+    /* single Helen path still works */
+  }
+  return { ok: true, via: "conf-helen" };
 }
 
 async function readParams(req) {
@@ -1029,6 +1789,18 @@ function sayLeviBusy() {
   );
 }
 
+function dialLeviScreened(from, origin) {
+  if (sameLineAsLevi(from)) return saySameLine();
+  const caller = digits(from) ? `+1${digits(from)}` : "";
+  if (!caller) return sayLeviBusy();
+  const actionUrl = `${origin}/twilio/levi-after?k=${encodeURIComponent(KEY)}`;
+  const statusUrl = `${origin}/twilio/levi-leg?k=${encodeURIComponent(KEY)}`;
+  const screenUrl = `${origin}/twilio/screen?k=${encodeURIComponent(KEY)}`;
+  return twiml(
+    `<Dial callerId="${xmlEsc(caller)}" timeout="25" answerOnBridge="true" action="${xmlEsc(actionUrl)}" method="POST"><Number url="${xmlEsc(screenUrl)}" method="POST" statusCallback="${xmlEsc(statusUrl)}" statusCallbackEvent="initiated ringing answered completed" statusCallbackMethod="POST">${LEVI_DID}</Number></Dial>`,
+  );
+}
+
 function dialLevi(from, origin) {
   if (sameLineAsLevi(from)) return saySameLine();
   const caller = digits(from) ? `+1${digits(from)}` : TWILIO_DID;
@@ -1039,40 +1811,185 @@ function dialLevi(from, origin) {
   );
 }
 
-function returnToHelen(from, origin) {
+async function returnToHelen(from, origin, env) {
+  const d = digits(from);
+  if (env && env.HELEN_XFER && d) {
+    try {
+      await env.HELEN_XFER.put("pullback:" + d, "1", { expirationTtl: 120 });
+    } catch {
+      /* ignore */
+    }
+  }
+  const live = await getLive(env, from);
+  const conf = (live && live.conf) || "";
+  if (conf) {
+    try {
+      await inviteKarenHelen(env, { ...(live || {}), from, conf, origin });
+    } catch {
+      /* conference waitUrl holds until she joins */
+    }
+    const wait = `${origin}/twilio/hold?k=${encodeURIComponent(KEY)}`;
+    return twiml(
+      `<Say voice="Polly.Joanna">I'll bring you back to the office.</Say><Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" waitUrl="${xmlEsc(wait)}" waitMethod="GET">${xmlEsc(conf)}</Conference></Dial>`,
+    );
+  }
   const caller = digits(from) ? `+1${digits(from)}` : TWILIO_DID;
   const action = `${origin}/twilio/after?k=${encodeURIComponent(KEY)}`;
   return twiml(
-    `<Say voice="Polly.Joanna">Levi did not pick up. I'll bring you back to the office.</Say><Dial callerId="${xmlEsc(caller)}" timeout="60" answerOnBridge="true" action="${xmlEsc(action)}" method="POST"><Number>${HELEN_DID}</Number></Dial>`,
+    `<Say voice="Polly.Joanna">I'll bring you back to the office.</Say><Dial callerId="${xmlEsc(caller)}" timeout="60" answerOnBridge="true" action="${xmlEsc(action)}" method="POST"><Number>${HELEN_DID}</Number></Dial>`,
   );
 }
 
-async function twilioVoice(req, origin, env) {
+async function twilioScreen(req, env) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const origin = new URL(req.url).origin;
+  const conf = String(params.conf || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  const confQ = conf ? `&conf=${conf}` : "";
+  const action = xmlEsc(`${origin}/twilio/screen-result?k=${encodeURIComponent(KEY)}${confQ}`);
+  const from = params.From || params.from || "";
+  let name = "";
+  let place = "";
+  let issue = "";
+  try {
+    const live = await getLive(env, from);
+    const d = digits((live && live.from) || from);
+    const raw = env && env.HELEN_XFER && d ? await env.HELEN_XFER.get("ctx:" + d) : "";
+    if (raw) {
+      const ctx = JSON.parse(raw);
+      name = realPersonName(ctx.name || "");
+      place = shortAddress(ctx.address || "");
+      issue = String(ctx.issue || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    }
+  } catch {
+    /* whisper still works without context */
+  }
+  const bits = [name, place, issue].filter(Boolean);
+  const say = bits.length
+    ? `${bits.join(". ")}. Press 1 to connect.`
+    : "What do you have? Should I connect you? Press 1 to connect.";
+  return twiml(
+    `<Gather numDigits="1" timeout="8" actionOnEmptyResult="true" action="${action}" method="POST"><Say voice="Polly.Joanna">${xmlEsc(say)}</Say></Gather><Hangup/>`,
+  );
+}
+
+async function twilioScreenResult(req, env) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const sid = String(params.CallSid || "").trim();
+  const digitsIn = String(params.Digits || "").trim();
+  const conf = String(params.conf || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  if (sid && env && env.HELEN_XFER) {
+    try {
+      await env.HELEN_XFER.put("screen:" + sid, digitsIn === "1" ? "human" : "miss", { expirationTtl: 180 });
+    } catch {
+      /* ignore */
+    }
+  }
+  if (digitsIn === "1") {
+    if (conf) {
+      return twiml(
+        `<Dial><Conference beep="false" startConferenceOnEnter="true" endConferenceOnExit="true">${xmlEsc(conf)}</Conference></Dial>`,
+      );
+    }
+    return twiml("");
+  }
+  return twiml("<Hangup/>");
+}
+
+async function clearStalePhoneLegs(env, keepSid) {
+  const data = await twilioGet(env, "Calls.json?Status=in-progress&PageSize=20");
+  const otherInbound = (data.calls || []).some(
+    (c) => c.to === TWILIO_DID && c.sid !== keepSid && String(c.status) === "in-progress",
+  );
+  if (otherInbound) return;
+  for (const c of data.calls || []) {
+    const sid = c.sid || "";
+    if (!sid || sid === keepSid) continue;
+    const to = c.to || "";
+    const frm = c.from || "";
+    if (digits(to) === digits(LEVI_DID) || digits(frm) === digits(LEVI_DID)) continue;
+    if (c.to === TWILIO_DID) continue;
+    if (digits(to) === digits(HELEN_DID) || digits(frm) === digits(TWILIO_DID)) {
+      await hangupCall(env, sid);
+    }
+  }
+}
+
+async function twilioVoice(req, origin, env, ctx) {
   const params = await readParams(req);
   if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
   const from = params.From || params.from || "";
   const callSid = String(params.CallSid || Date.now());
-  const conf = "helen" + callSid.replace(/[^A-Za-z0-9]/g, "").slice(-24);
-  await putLive(env, { from, conf, parentSid: callSid, helenSid: "", origin });
-  let helenSid = "";
-  try {
-    const created = await dialConference(env, { to: HELEN_DID, conf, timeout: 60 });
-    helenSid = created.sid || "";
-  } catch {
-    helenSid = "";
+  let expect = null;
+  if (env && env.HELEN_XFER) {
+    try {
+      const raw = await env.HELEN_XFER.get("expect_helen");
+      expect = raw ? JSON.parse(raw) : null;
+    } catch {
+      expect = null;
+    }
   }
-  if (!helenSid) {
-    const caller = digits(from) ? `+1${digits(from)}` : TWILIO_DID;
-    const action = `${origin}/twilio/after?k=${encodeURIComponent(KEY)}`;
+  const live = await getLive(env, "");
+  const helenJoin =
+    expect &&
+    expect.conf &&
+    digits(from) !== String(expect.customer || "") &&
+    !sameLineAsLevi(from);
+  if (helenJoin) {
+    const conf = expect.conf;
+    if (await conferenceHasTwo(env, conf)) {
+      return twiml("<Hangup/>");
+    }
+    await putLive(env, { ...(live || {}), conf, helenSid: callSid, origin, parentSid: (live && live.parentSid) || expect.parentSid });
+    try {
+      await env.HELEN_XFER.delete("expect_helen");
+    } catch {
+      /* ignore */
+    }
     return twiml(
-      `<Dial callerId="${xmlEsc(caller)}" timeout="60" answerOnBridge="true" action="${xmlEsc(action)}" method="POST"><Number>${HELEN_DID}</Number></Dial>`,
+      `<Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="false" beep="false">${xmlEsc(conf)}</Conference></Dial>`,
     );
   }
-  await putLive(env, { from, conf, parentSid: callSid, helenSid, origin });
-  const wait = `${origin}/twilio/hold?k=${encodeURIComponent(KEY)}`;
+  const conf = "helen" + callSid.replace(/[^A-Za-z0-9]/g, "").slice(-24);
+  if (/^CA[0-9a-f]{32}$/i.test(callSid)) {
+    try {
+      await clearStalePhoneLegs(env, callSid);
+    } catch {
+      /* still answer this inbound */
+    }
+  }
+  await putLive(env, { from, conf, parentSid: callSid, helenSid: "", origin });
+  const startHelen = async () => {
+    await pickupHelenSoon(env, { from, conf, parentSid: callSid, origin });
+  };
+  const liveTwilio = /^CA[0-9a-f]{32}$/i.test(callSid);
+  if (liveTwilio) {
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(startHelen());
+    else await startHelen();
+  }
+  const next = `${origin}/twilio/voice-next?k=${encodeURIComponent(KEY)}`;
+  const waitShort = `${origin}/twilio/wait?k=${encodeURIComponent(KEY)}`;
   return twiml(
-    `<Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" waitUrl="${xmlEsc(wait)}" waitMethod="GET">${xmlEsc(conf)}</Conference></Dial>`,
+    `<Dial action="${xmlEsc(next)}" method="POST"><Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" waitUrl="${xmlEsc(waitShort)}" waitMethod="GET">${xmlEsc(conf)}</Conference></Dial>`,
   );
+}
+
+async function twilioVoiceNext(req, env) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const from = params.From || params.from || "";
+  const origin = new URL(req.url).origin;
+  const wantHuman = await takeConnect(env, from);
+  if (wantHuman) return dialLeviScreened(from, origin);
+  return twiml("<Hangup/>");
+}
+
+async function twilioDialLevi(req, env) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const from = params.From || params.from || "";
+  return dialLeviScreened(from, new URL(req.url).origin);
 }
 
 async function twilioAfter(req, env) {
@@ -1086,16 +2003,39 @@ async function twilioAfter(req, env) {
   return twiml("<Hangup/>");
 }
 
-async function twilioLeviAfter(req) {
+async function twilioLeviAfter(req, env) {
   const params = await readParams(req);
   if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
   const status = String(params.DialCallStatus || "").toLowerCase();
   const from = params.From || params.from || "";
   const durationSec = Number(params.DialCallDuration || params.DialCallLength || params.CallDuration || 0);
-  const answeredBy = params.AnsweredBy || params.answered_by || "";
-  if (dialWasMiss({ status, durationSec, answeredBy })) {
-    return returnToHelen(from, new URL(req.url).origin);
+  const origin = new URL(req.url).origin;
+  const childSid = String(params.DialCallSid || "").trim();
+  let answeredBy = params.AnsweredBy || params.answered_by || "";
+  if (!answeredBy && childSid && env && env.HELEN_XFER) {
+    try {
+      answeredBy = (await env.HELEN_XFER.get("amd:" + childSid)) || "";
+    } catch {
+      answeredBy = "";
+    }
   }
+  const live = (await getLive(env, from)) || (params.conf ? { conf: params.conf, from } : null);
+  let screen = "";
+  if (childSid && env && env.HELEN_XFER) {
+    try {
+      screen = (await env.HELEN_XFER.get("screen:" + childSid)) || "";
+    } catch {
+      screen = "";
+    }
+  }
+  const connected = screen === "human";
+  if (!connected) {
+    const back = await helenBackOnMiss(env, { ...params, From: from, conf: (live && live.conf) || params.conf }, origin);
+    if (back && back.ok) return twiml("");
+    await markTakeMessage(env, from);
+    return returnToHelen(from, origin, env);
+  }
+  if (live && live.helenSid) await hangupCall(env, live.helenSid);
   return twiml("<Hangup/>");
 }
 
@@ -1113,11 +2053,77 @@ async function twilioAmd(req, env) {
   }
   if (sid && (by.startsWith("machine") || by === "fax")) {
     await hangupCall(env, sid);
+    await helenBackOnMiss(env, params, "https://le-helen-hook.office-108.workers.dev");
+  } else if (sid && by === "human") {
+    await dropHelenForLeg(env, sid);
+    await dropHelenLive(env, params.From || params.from || "");
   }
   return json({ ok: true, answered_by: by });
 }
 
-async function twilioConnect(req, env) {
+async function dropHelenForLeg(env, leviSid) {
+  if (!leviSid || !env || !env.HELEN_XFER) return;
+  try {
+    const raw = await env.HELEN_XFER.get("leg:" + leviSid);
+    const leg = raw ? JSON.parse(raw) : {};
+    if (leg && leg.helenSid) await hangupCall(env, leg.helenSid);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function twilioLeviLeg(req, env) {
+  const params = await readParams(req);
+  if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
+  const sid = String(params.CallSid || "").trim();
+  const status = String(params.CallStatus || "").toLowerCase();
+  if (!sid) return json({ ok: true });
+  let amd = "";
+  try {
+    amd = (env && env.HELEN_XFER && (await env.HELEN_XFER.get("amd:" + sid))) || "";
+  } catch {
+    amd = "";
+  }
+  const by = String(amd).toLowerCase();
+  if (by.startsWith("machine") || by === "fax") {
+    await hangupCall(env, sid);
+    const live = await liveFromMiss(env, params);
+    await markTakeMessage(env, live && live.from);
+    await ensureHelenInConf(env, live, (live && (live.xfer || live.conf)) || "");
+    return json({ ok: true, dropped: "machine" });
+  }
+  if ((status === "in-progress" || status === "answered") && by === "human") {
+    await dropHelenForLeg(env, sid);
+    await dropHelenLive(env, params.From || params.from || "");
+  }
+  if (["completed", "busy", "no-answer", "failed", "canceled"].includes(status)) {
+    let screen = "";
+    try {
+      screen = (env && env.HELEN_XFER && (await env.HELEN_XFER.get("screen:" + sid))) || "";
+    } catch {
+      screen = "";
+    }
+    if (screen !== "human") {
+      const live = await liveFromMiss(env, params);
+      let already = false;
+      if (env && env.HELEN_XFER && live && live.parentSid) {
+        try {
+          already = !!(await env.HELEN_XFER.get("pulled:" + live.parentSid));
+          if (!already) await env.HELEN_XFER.put("pulled:" + live.parentSid, "1", { expirationTtl: 120 });
+        } catch {
+          already = false;
+        }
+      }
+      if (!already) {
+        await markTakeMessage(env, live && live.from);
+        await ensureHelenInConf(env, live, (live && (live.xfer || live.conf)) || "");
+      }
+    }
+  }
+  return json({ ok: true, status, amd: by });
+}
+
+async function twilioConnect(req, env, workerCtx) {
   const params = await readParams(req);
   if (!authorized(req, params)) return json({ ok: false, error: "unauthorized" }, 401);
   const phone =
@@ -1133,109 +2139,203 @@ async function twilioConnect(req, env) {
     return json({
       ok: false,
       answered: false,
+      ringing: false,
       error: "same_line",
       message: "Caller is on Levi's phone. Stay on the line. Do not Finish.",
     });
   }
-  const ctx = {
+  const xferCtx = {
     name: params.name || "",
     address: params.address || "",
     issue: params.issue || params.notes || "",
     phone: realFrom,
   };
   if (env && env.HELEN_XFER && digits(realFrom)) {
-    await env.HELEN_XFER.put("ctx:" + digits(realFrom), JSON.stringify(ctx), { expirationTtl: 900 });
+    await env.HELEN_XFER.put("ctx:" + digits(realFrom), JSON.stringify(xferCtx), { expirationTtl: 900 });
   }
   await markConnect(env, realFrom);
-  const origin = (live && live.origin) || "https://le-helen-hook.office-108.workers.dev";
-  const amdUrl = `${origin}/twilio/amd?k=${encodeURIComponent(KEY)}`;
-  // Never overwrite the parent Dial — that dumps the caller into voicemail and drops Helen.
-  if (live && live.conf && (await conferenceLive(env, live.conf))) {
-    const created = await addConferenceParticipant(env, {
-      conf: live.conf,
-      to: LEVI_DID,
-      from: realFrom,
-      timeout: 12,
-      amdUrl,
-    });
-    const leviSid = created.call_sid || created.sid || "";
-    if (!leviSid) {
-      return json({
-        ok: false,
-        answered: false,
-        message: "Could not ring Levi. Stay on the line and keep helping. You may try ConnectToLevi again. Do not Finish.",
-      });
-    }
-    const wait = await waitHuman(env, leviSid, 14000);
-    if (wait.answered) {
-      await hangupCall(env, live.helenSid);
-      return json({
-        ok: true,
-        answered: true,
-        queued: true,
-        message: "Levi picked up. Stop talking.",
-      });
-    }
-    await hangupCall(env, leviSid);
-    const why = wait.status === "busy" ? "busy" : wait.status === "machine" ? "machine" : "no-answer";
-    const missTalk =
-      why === "busy"
-        ? "Levi's line was busy."
-        : why === "machine"
-          ? "Levi's voicemail answered."
-          : "Levi did not pick up.";
+  // Mute Helen now so she cannot talk over Levi while hold-then-ring runs.
+  try {
+    await setHelenMuted(env, live, true);
+  } catch {
+    /* hangup path still follows */
+  }
+  const parent = await findLiveParent(env, realFrom);
+  if (!parent || String(parent.status) !== "in-progress") {
     return json({
-      ok: true,
+      ok: false,
       answered: false,
-      queued: true,
-      status: why,
-      message: `${missTalk} Stay on the line. Say you tried and he is not available. Keep helping. You may try ConnectToLevi again. Do not Finish.`,
+      ringing: false,
+      queued: false,
+      error: "no_live_parent",
+      message: "No live call to transfer. Stay on the line and keep helping. You may try ConnectToLevi again. Do not Finish.",
     });
   }
+  const stayMsg =
+    "Say once: I'll transfer you now. Finish that sentence. Then stay silent. Do not greet again. If the caller comes back, say you tried and take a message. Do not Finish.";
+  const job = runTransferHoldThenRing(env, { live, parent, realFrom });
+  if (workerCtx && typeof workerCtx.waitUntil === "function") workerCtx.waitUntil(job);
+  else job.catch(() => {});
   return json({
-    ok: false,
-    answered: false,
-    queued: false,
-    message: "Could not ring Levi on this call. Stay on the line and keep helping. You may try ConnectToLevi again. Do not Finish.",
+    ok: true,
+    ringing: true,
+    queued: true,
+    status: "ringing",
+    via: "hold-then-ring",
+    message: stayMsg,
   });
+}
+
+async function runTransferHoldThenRing(env, { live, parent, realFrom }) {
+  const origin = (live && live.origin) || "https://le-helen-hook.office-108.workers.dev";
+  const conf = (live && live.conf) || "";
+  const packed = { ...(live || {}), from: realFrom, parentSid: parent && parent.sid, origin, conf };
+  delete packed.xfer;
+  await putLive(env, packed);
+  try {
+    await setHelenMuted(env, live, true);
+  } catch {
+    /* continue to hangup */
+  }
+  await new Promise((r) => setTimeout(r, 2500));
+  if (live && live.helenSid) {
+    try {
+      await hangupCall(env, live.helenSid);
+    } catch {
+      /* hold music still plays in conference */
+    }
+  }
+  await new Promise((r) => setTimeout(r, 1200));
+  if (parent && parent.sid && conf) {
+    try {
+      await kickConferenceParticipant(env, conf, parent.sid);
+    } catch {
+      /* customer stays on hold music */
+    }
+  }
+}
+
+function blandHeaders(key) {
+  return {
+    authorization: `Bearer ${key}`,
+    "User-Agent":
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+  };
+}
+
+function blandTranscript(c) {
+  let transcript = (c && (c.concatenated_transcript || c.transcript)) || "";
+  if (!transcript && Array.isArray(c && c.transcripts)) {
+    transcript = c.transcripts
+      .map((t) => (typeof t === "string" ? t : t?.text || t?.content || ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return String(transcript || "").slice(0, 8000);
+}
+
+function officeCors() {
+  return {
+    "access-control-allow-origin": "*",
+    "access-control-allow-headers": "content-type, x-le-key",
+  };
+}
+
+function officeRecordingHref(origin, callId) {
+  if (!callId) return "";
+  return `${origin}/office/recording?k=${encodeURIComponent(KEY)}&id=${encodeURIComponent(callId)}`;
 }
 
 async function blandCallHistory(req, env) {
   const url = new URL(req.url);
   const k = req.headers.get("x-le-key") || url.searchParams.get("k") || "";
-  if (k && k !== KEY) return json({ ok: false, error: "unauthorized" }, 401);
+  if (k !== KEY) return json({ ok: false, error: "unauthorized" }, 401);
   const key = env && env.BLAND_API_KEY;
   if (!key) return json({ ok: false, error: "no_bland_key", calls: [] }, 500);
   const r = await fetch("https://api.bland.ai/v1/calls?limit=40", {
-    headers: {
-      authorization: `Bearer ${key}`,
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-    },
+    headers: blandHeaders(key),
   });
   const data = await r.json().catch(() => ({}));
   const raw = data.calls || data.data || (Array.isArray(data) ? data : []);
+  const line = String(url.searchParams.get("line") || "").replace(/\D/g, "").slice(-10);
+  const origin = url.origin;
   const calls = (Array.isArray(raw) ? raw : []).map((c) => {
-    let transcript = c.concatenated_transcript || c.transcript || "";
-    if (!transcript && Array.isArray(c.transcripts)) {
-      transcript = c.transcripts
-        .map((t) => (typeof t === "string" ? t : t?.text || t?.content || ""))
-        .filter(Boolean)
-        .join("\n");
-    }
+    const id = c.call_id || c.c_id || c.id;
+    const hasRec = !!(c.recording_url || c.recordingUrl);
     return {
-      id: c.call_id || c.c_id || c.id,
+      id,
       createdAt: c.created_at || c.start_time || c.started_at || "",
       from: c.from || c.from_number || "",
       to: c.to || c.to_number || c.inbound_number || "",
       inbound: !!(c.inbound || c.queue_status === "inbound"),
       status: c.status || c.queue_status || "",
       duration: c.call_length || c.duration || 0,
-      transcript: String(transcript).slice(0, 8000),
+      recordingUrl: hasRec ? officeRecordingHref(origin, id) : "",
+      transcript: blandTranscript(c),
       summary: String(c.summary || "").slice(0, 800),
     };
   });
-  return json({ ok: true, calls });
+  const filtered = line
+    ? calls.filter((c) => digits(c.to) === line || digits(c.from) === line)
+    : calls;
+  return new Response(JSON.stringify({ ok: true, calls: filtered }), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      ...officeCors(),
+    },
+  });
+}
+
+async function blandCallDetail(req, env) {
+  const url = new URL(req.url);
+  const k = req.headers.get("x-le-key") || url.searchParams.get("k") || "";
+  if (k !== KEY) return json({ ok: false, error: "unauthorized" }, 401);
+  const id = String(url.searchParams.get("id") || "").trim();
+  if (!id) return json({ ok: false, error: "no_id" }, 400);
+  const key = env && env.BLAND_API_KEY;
+  if (!key) return json({ ok: false, error: "no_bland_key" }, 500);
+  const r = await fetch(`https://api.bland.ai/v1/calls/${encodeURIComponent(id)}`, {
+    headers: blandHeaders(key),
+  });
+  const c = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    return json({ ok: false, error: "bland_call", status: r.status }, r.status >= 400 ? r.status : 502);
+  }
+  const call = c.call || c.data || c;
+  return json({
+    ok: true,
+    id: call.call_id || call.c_id || call.id || id,
+    transcript: blandTranscript(call),
+    summary: String(call.summary || "").slice(0, 800),
+    recordingUrl: officeRecordingHref(url.origin, call.call_id || call.c_id || call.id || id),
+    status: call.status || call.queue_status || "",
+  });
+}
+
+async function blandRecording(req, env) {
+  const url = new URL(req.url);
+  const k = req.headers.get("x-le-key") || url.searchParams.get("k") || "";
+  if (k !== KEY) return json({ ok: false, error: "unauthorized" }, 401);
+  const id = String(url.searchParams.get("id") || "").trim();
+  if (!id) return json({ ok: false, error: "no_id" }, 400);
+  const key = env && env.BLAND_API_KEY;
+  if (!key) return json({ ok: false, error: "no_bland_key" }, 500);
+  const r = await fetch(`https://api.bland.ai/v1/recordings/${encodeURIComponent(id)}`, {
+    headers: blandHeaders(key),
+  });
+  if (!r.ok) {
+    return json({ ok: false, error: "bland_recording", status: r.status }, r.status >= 400 ? r.status : 502);
+  }
+  return new Response(r.body, {
+    status: 200,
+    headers: {
+      "content-type": r.headers.get("content-type") || "audio/mpeg",
+      "cache-control": "private, max-age=3600",
+      ...officeCors(),
+    },
+  });
 }
 
 async function blandWebhook(req, body, env) {
@@ -1288,20 +2388,72 @@ async function blandWebhook(req, body, env) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const origin = url.origin;
 
     if (req.method === "OPTIONS") return json({ ok: true, service: "helen-hook" });
-    if (path === "/twilio/voice") return twilioVoice(req, origin, env);
+    if (path === "/office/calls") return blandCallHistory(req, env);
+    if (path === "/office/call") return blandCallDetail(req, env);
+    if (path === "/office/recording") return blandRecording(req, env);
+    if (path === "/twilio/voice") return twilioVoice(req, origin, env, ctx);
+    if (path === "/twilio/voice-next") return twilioVoiceNext(req, env);
+    if (path === "/twilio/dial-levi") return twilioDialLevi(req, env);
     if (path === "/twilio/after") return twilioAfter(req, env);
-    if (path === "/twilio/levi-after") return twilioLeviAfter(req);
+    if (path === "/twilio/levi-after") return twilioLeviAfter(req, env);
     if (path === "/twilio/amd") return twilioAmd(req, env);
-    if (path === "/twilio/hold") {
-      return twiml(`<Play loop="1">http://com.twilio.sounds.music/BusyStrings.mp3</Play>`);
+    if (path === "/twilio/hold.mp3" || path === "/twilio/hold-short.mp3") {
+      if (!env.HOLD) return json({ ok: false, error: "no_hold_bucket" }, 500);
+      const key =
+        path === "/twilio/hold-short.mp3"
+          ? "helen-hold/pickup-5s.mp3"
+          : "helen-hold/everything-can-change.mp3";
+      const obj = await env.HOLD.get(key);
+      if (!obj) return json({ ok: false, error: "missing_hold_track" }, 404);
+      return new Response(obj.body, {
+        headers: {
+          "content-type": "audio/mpeg",
+          "cache-control": "public, max-age=86400",
+        },
+      });
     }
-    if (path === "/twilio/connect") return twilioConnect(req, env);
+    if (path === "/twilio/hold") {
+      const short = url.searchParams.get("short") === "1";
+      if (short) {
+        return twiml(
+          `<Play>${xmlEsc(origin)}/twilio/hold-short.mp3</Play><Pause length="120"/>`,
+        );
+      }
+      return twiml(`<Play loop="0">${xmlEsc(origin)}/twilio/hold.mp3</Play>`);
+    }
+    if (path === "/twilio/wait.mp3") {
+      if (!env.HOLD) return json({ ok: false, error: "no_hold_bucket" }, 500);
+      const obj =
+        (await env.HOLD.get("helen-hold/wait-5s.mp3")) ||
+        (await env.HOLD.get("helen-hold/pickup-5s.mp3"));
+      if (!obj) return json({ ok: false, error: "missing_wait_track" }, 404);
+      return new Response(obj.body, {
+        headers: {
+          "content-type": "audio/mpeg",
+          "cache-control": "public, max-age=86400",
+        },
+      });
+    }
+    if (path === "/twilio/wait") {
+      return twiml(
+        `<Play>${xmlEsc(origin)}/twilio/wait.mp3</Play><Pause length="600"/>`,
+      );
+    }
+    if (path === "/twilio/parked") {
+      return twiml(
+        '<Say voice="Polly.Joanna">This line is reserved for L-E Electrical. Please call back later.</Say><Hangup/>',
+      );
+    }
+    if (path === "/twilio/connect") return twilioConnect(req, env, ctx);
+    if (path === "/twilio/levi-leg") return twilioLeviLeg(req, env);
+    if (path === "/twilio/screen") return twilioScreen(req, env);
+    if (path === "/twilio/screen-result") return twilioScreenResult(req, env);
     if (path === "/calls" && req.method === "GET") return blandCallHistory(req, env);
     if (req.method === "GET") {
       const op = (url.searchParams.get("op") || "").toLowerCase();

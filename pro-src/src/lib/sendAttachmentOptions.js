@@ -13,6 +13,11 @@
 // exactly one emailed part. Letter PHOTO rows carry the letter's letterId and
 // are folded into the letter option — the photo pages travel inside the letter
 // PDF itself, never as separate files (see emailAttachments.js).
+//
+// Levi 2026-09-22: a letter attached from Job Information to the invoice or
+// estimate is pre-checked only for that document.
+
+import { letterDefaultOnForKind } from "./letterJobInfo.js";
 
 const IMAGE_EXT = /\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?)\b/i;
 
@@ -37,9 +42,10 @@ export function attachmentOptionKey(att) {
  * @param {object} [opts.job] job record (attachments + letterDrafts persisted)
  * @param {Array<object>} [opts.docAttachments] builder-session rows (fresher than the job's)
  * @param {Array<object>} [opts.letterDrafts] session letter drafts; falls back to job.letterDrafts
+ * @param {string} [opts.kind] "invoice" | "estimate" — letter attach flags follow this doc
  * @returns {Array<{ key: string, att: object, source: string, isLetter: boolean, isImage: boolean, name: string, letterStatus: string, photoCount: number, defaultOn: boolean }>}
  */
-export function listSendAttachmentOptions({ job, docAttachments = [], letterDrafts = [] } = {}) {
+export function listSendAttachmentOptions({ job, docAttachments = [], letterDrafts = [], kind } = {}) {
   const drafts =
     Array.isArray(letterDrafts) && letterDrafts.length
       ? letterDrafts
@@ -79,6 +85,8 @@ export function listSendAttachmentOptions({ job, docAttachments = [], letterDraf
     const draft = att.letterId ? draftById.get(String(att.letterId)) : null;
     const isLetter = !!att.letterId;
     const letterStatus = String(draft?.status || att.letterStatus || "");
+    const attachToInvoice = !!(draft?.attachToInvoice || att.attachToInvoice);
+    const attachToEstimate = !!(draft?.attachToEstimate || att.attachToEstimate);
     pushOption({
       key,
       att,
@@ -87,10 +95,24 @@ export function listSendAttachmentOptions({ job, docAttachments = [], letterDraf
       isImage: !isLetter && isImageRow(att),
       name: String(att.name || (isLetter ? draft?.typeLabel || "Letter" : "Attachment")),
       letterStatus,
+      attachToInvoice,
+      attachToEstimate,
       photoCount: isLetter && Array.isArray(draft?.photos) ? draft.photos.length : 0,
       // Pre-checked unless previously opted out, or the letter is still an
       // unapproved draft (a DRAFT-stamped letter should not go out by default).
-      defaultOn: att.attachToEmail !== false && !(isLetter && letterStatus === "draft"),
+      // A Job Information attach-to-invoice/estimate flag pins the letter to
+      // that document only.
+      defaultOn: isLetter
+        ? letterDefaultOnForKind(
+            {
+              letterStatus,
+              attachToInvoice,
+              attachToEstimate,
+              attachToEmail: att.attachToEmail,
+            },
+            kind
+          )
+        : att.attachToEmail !== false,
     });
   }
 
@@ -98,6 +120,9 @@ export function listSendAttachmentOptions({ job, docAttachments = [], letterDraf
   // is still fully sendable — the email path re-renders letters from the draft.
   for (const d of drafts) {
     if (!d || !d.id || byKey.has(String(d.id))) continue;
+    const letterStatus = String(d.status || "draft");
+    const attachToInvoice = !!d.attachToInvoice;
+    const attachToEstimate = !!d.attachToEstimate;
     pushOption({
       key: String(d.id),
       att: {
@@ -106,14 +131,21 @@ export function listSendAttachmentOptions({ job, docAttachments = [], letterDraf
         name: (d.typeLabel || "Letter") + ".pdf",
         mime: "application/pdf",
         attachToEmail: true,
+        attachToInvoice,
+        attachToEstimate,
       },
       source: "letter",
       isLetter: true,
       isImage: false,
       name: String(d.typeLabel || "Letter"),
-      letterStatus: String(d.status || "draft"),
+      letterStatus,
+      attachToInvoice,
+      attachToEstimate,
       photoCount: Array.isArray(d.photos) ? d.photos.length : 0,
-      defaultOn: d.status === "approved",
+      defaultOn: letterDefaultOnForKind(
+        { letterStatus, attachToInvoice, attachToEstimate, attachToEmail: true },
+        kind
+      ),
     });
   }
 

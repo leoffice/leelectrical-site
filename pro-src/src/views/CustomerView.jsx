@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useStore } from "../state/store.jsx";
+import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import Jobs from "./Jobs.jsx";
 import CustomerCard from "../components/CustomerCard.jsx";
 import CustomerTransactionHistory from "../components/CustomerTransactionHistory.jsx";
@@ -54,6 +55,14 @@ export default function CustomerView() {
   const testMode = typeof import.meta !== "undefined" && import.meta.env?.MODE === "test";
   const [heavyReady, setHeavyReady] = useState(() => !!testMode);
   const [listPaneReady, setListPaneReady] = useState(() => !!testMode);
+  const [desktopList, setDesktopList] = useState(
+    () => typeof window === "undefined" || window.innerWidth >= 1024
+  );
+  useEffect(() => {
+    const onR = () => setDesktopList(window.innerWidth >= 1024);
+    window.addEventListener("resize", onR);
+    return () => window.removeEventListener("resize", onR);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -515,6 +524,7 @@ export default function CustomerView() {
           }}
           onOpen={(b) => {
             if (b.action === "record-deposit") {
+              holdPromptScansForMs(25_000);
               setSheet({ kind: "paymenu", job: sheet.job });
               return;
             }
@@ -641,7 +651,7 @@ export default function CustomerView() {
   return (
     <div className="lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:gap-5 lg:items-start">
       <div className="hidden lg:block sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto overflow-x-hidden lg-scroll-hidden pr-1" data-testid="list-pane">
-        {listPaneReady ? (
+        {listPaneReady && desktopList ? (
           <Jobs embedded collapseGroups />
         ) : (
           <div className="card px-4 py-8 text-center text-xs text-slate-400" data-testid="list-pane-deferred">

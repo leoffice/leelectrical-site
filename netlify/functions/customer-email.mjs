@@ -39,6 +39,7 @@ export default async (req) => {
     ctaLabel: body.ctaLabel || body.cta_label || "",
     ctaUrl: body.ctaUrl || body.cta_url || body.ctaHref || "",
     htmlBody: body.htmlBody || body.html_body || body.html || "",
+    idempotencyKey: body.idempotencyKey || body.idempotency_key || "",
   });
   return json(result, result.ok ? 200 : 502);
 };

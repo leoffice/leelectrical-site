@@ -7,6 +7,7 @@ import {
   invoiceTotal,
   isJobFullyPaid,
   paidPct,
+  paymentFaceLabel,
 } from "../lib/customers.js";
 import { serviceAddressDisplay } from "../lib/customerSync.js";
 import { jobInvoiceDateDisplay, jobServiceDateDisplay } from "../lib/customerDocLists.js";
@@ -15,6 +16,7 @@ import { bubbleStyle, jobAwarenessBubbles } from "../lib/jobAwareness.js";
 import JobDocTabs from "./JobDocTabs.jsx";
 import SasRecordingLink from "./SasRecordingLink.jsx";
 import Toggle from "./Toggle.jsx";
+import { listJobInfoLetters } from "../lib/letterJobInfo.js";
 
 
 const BUBBLE_LAYOUT =
@@ -24,6 +26,8 @@ const HEADER_BTN =
 /** Visually separate destructive-ish CO action from Est/Inv so misclicks are rarer. */
 const HEADER_BTN_CO =
   "text-[10px] font-semibold text-amber-800 hover:text-amber-900 px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 shrink-0 ml-1";
+const HEADER_BTN_ON =
+  "text-[10px] font-semibold text-emerald-800 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 shrink-0";
 
 function stopBubble(e) {
   e.stopPropagation();
@@ -94,6 +98,11 @@ export default function JobInfoCard({
   paperTrackOpen = null,
   /** When opened from History, soft-highlight this invoice # (Levi 2026-08-04). */
   highlightInvoiceNo = "",
+  /** Open a generated letter for review (Job Information, Levi 2026-09-22). */
+  onReviewLetter,
+  /** Attach the letter to the invoice / estimate from Job Information. */
+  onAttachLetterToInvoice,
+  onAttachLetterToEstimate,
 }) {
   const total = invoiceTotal(job);
   const paid = amountPaid(job);
@@ -107,9 +116,12 @@ export default function JobInfoCard({
 
   // Balance is truth — never "Paid in full" while openBalance > 0 (Beth Rivkah #251825).
   const fullyPaid = isJobFullyPaid(job);
+  const faceLabel = paymentFaceLabel(job);
   // % paid / paid status row hosts the Transaction History toggle (Levi: condensed).
-  const pctLabel = total > 0 && !fullyPaid ? pct + "%" : fullyPaid ? "Paid in full" : null;
-  const pctKey = total > 0 && !fullyPaid ? "% paid" : fullyPaid ? "Status" : null;
+  const pctLabel = total > 0 && !fullyPaid ? pct + "%" : faceLabel;
+  const pctKey = total > 0 && !fullyPaid ? "% paid" : faceLabel ? "Status" : null;
+
+  const letters = useMemo(() => listJobInfoLetters(job), [job]);
 
   const rows = [
     svc ? ["Service address", svc] : null,
@@ -315,18 +327,31 @@ export default function JobInfoCard({
                   ) : null}
                   {showTxnToggle ? (
                     <div
-                      className="flex items-center gap-1.5"
+                      className="flex items-center gap-1 flex-wrap justify-end"
                       data-testid="job-txn-history-toggle"
                     >
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                        Transaction history
-                      </span>
-                      <Toggle
-                        small
-                        on={!!jobTxns}
-                        onChange={onJobTxnsChange}
-                        label="Transaction history for this job"
-                      />
+                      {[
+                        ["all", "All"],
+                        ["invoices", "Invoices"],
+                        ["estimates", "Estimates"],
+                        ["addresses", "Addresses"],
+                      ].map(([id, label]) => {
+                        const on = String(jobTxns) === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className={
+                              "text-[11px] font-semibold px-1.5 py-0.5 rounded " +
+                              (on ? "text-brand bg-brand-soft" : "text-slate-600")
+                            }
+                            aria-pressed={on}
+                            onClick={() => onJobTxnsChange(on ? false : id)}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>
@@ -335,6 +360,82 @@ export default function JobInfoCard({
           ) : null}
         </dl>
       )}
+
+      {letters.length ? (
+        <div
+          className="mt-2 space-y-1.5"
+          data-testid="job-info-letters"
+          data-no-card-open
+          onClick={stopBubble}
+        >
+          <div className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
+            Letters
+          </div>
+          {letters.map((row) => (
+            <div
+              key={row.id}
+              className="rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1.5"
+              data-testid="job-info-letter-row"
+            >
+              <div className="flex items-start gap-1.5 min-w-0">
+                <span className="shrink-0 text-sm leading-none mt-0.5" aria-hidden>
+                  📄
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-slate-800 truncate">{row.name}</div>
+                  <div className="text-[10px] text-slate-500">
+                    {row.status === "approved" ? "Approved" : "Draft"}
+                    {row.attachToInvoice ? " · on invoice" : ""}
+                    {row.attachToEstimate ? " · on estimate" : ""}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1 mt-1.5 pl-5">
+                {onReviewLetter || row.url ? (
+                  <button
+                    type="button"
+                    className={HEADER_BTN}
+                    data-testid="job-info-letter-review"
+                    onClick={(e) => {
+                      stopBubble(e);
+                      if (onReviewLetter) onReviewLetter(row);
+                      else if (row.url) window.open(row.url, "_blank", "noopener,noreferrer");
+                    }}
+                  >
+                    Review
+                  </button>
+                ) : null}
+                {onAttachLetterToInvoice ? (
+                  <button
+                    type="button"
+                    className={row.attachToInvoice ? HEADER_BTN_ON : HEADER_BTN}
+                    data-testid="job-info-letter-attach-invoice"
+                    onClick={(e) => {
+                      stopBubble(e);
+                      onAttachLetterToInvoice(row);
+                    }}
+                  >
+                    {row.attachToInvoice ? "On invoice" : "Invoice"}
+                  </button>
+                ) : null}
+                {onAttachLetterToEstimate ? (
+                  <button
+                    type="button"
+                    className={row.attachToEstimate ? HEADER_BTN_ON : HEADER_BTN}
+                    data-testid="job-info-letter-attach-estimate"
+                    onClick={(e) => {
+                      stopBubble(e);
+                      onAttachLetterToEstimate(row);
+                    }}
+                  >
+                    {row.attachToEstimate ? "On estimate" : "Estimate"}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {onEstimate && onInvoice && onCalendar ? (
         <div data-no-card-open onClick={stopBubble}>

@@ -302,7 +302,8 @@ var JOB = {
   phone: String(CFG.phone || ""),
   email: String(CFG.email || ""),
   contactName: String(CFG.contactName || CFG.customer || ""),
-  businessName: String(CFG.businessName || "")
+  businessName: String(CFG.businessName || ""),
+  priorAccountNumber: String(CFG.priorAccountNumber || "").replace(/^#/, "")
 };
 /* Each meter: { name (label), unit, account, type } — all optional except name. */
 var INITIAL_METERS = (CFG.meters && CFG.meters.length)
@@ -346,18 +347,39 @@ function detectType(name, unit){
 }
 
 /* ---- Step definitions (per meter). Each returns {title, render, validate, collect} ---- */
+function digitsAccount(v){
+  var raw = String(v == null ? "" : v).replace(/^#/, "").trim();
+  var digits = raw.replace(/\D/g, "");
+  return digits.length >= 5 ? digits : "";
+}
+/** Title without a trailing account number ("PLP #012699282" → "PLP"). */
+function meterTitleOnly(meter){
+  var name = String((meter && meter.name) || "").trim();
+  return name.replace(/\s*#?\s*\d{6,}\s*$/, "").trim() || name;
+}
+/** Con Ed account # — meters[].account, else a number typed on the title. Not the person's name. */
+function meterAccountNumber(meter){
+  var fromField = digitsAccount(meter && meter.account);
+  if(fromField) return fromField;
+  var name = String((meter && meter.name) || "");
+  var m = name.match(/(?:#|\s)(\d{6,})\s*$/);
+  if(m) return m[1];
+  if(JOB.priorAccountNumber && INITIAL_METERS.length === 1) return digitsAccount(JOB.priorAccountNumber);
+  return "";
+}
 function blankAnswers(meter){
-  var accountSeed = meter.account != null && String(meter.account).trim()
-    ? String(meter.account).trim()
-    : (meter.name && meter.name !== "PLP" && !/^(apt|fl|u|#)/i.test(meter.name)
-        ? meter.name
-        : JOB.customer);
-  var unitSeed = meter.unit != null && String(meter.unit).trim()
-    ? String(meter.unit).trim()
-    : (meter.name === "PLP" || /^plp$/i.test(meter.name || "") ? "PLP"
-      : (/^(apt|fl|u|#|store)/i.test(meter.name || "") ? meter.name : ""));
+  // Account number is Part C "Acct No". Never seed the bill name from it.
+  var acctNo = meterAccountNumber(meter);
+  var title = meterTitleOnly(meter);
+  var unitRaw = meter.unit != null ? String(meter.unit).trim() : "";
+  var unitClean = unitRaw.replace(/\s*#?\s*\d{6,}\s*$/, "").trim();
+  var unitSeed = unitClean
+    ? unitClean
+    : (title === "PLP" || /^plp$/i.test(title) ? "PLP"
+      : (/^(apt|fl|u|#|store|\d)/i.test(title) ? title : ""));
   return {
-    accountName: accountSeed || JOB.customer || "",
+    accountName: JOB.customer || "",
+    priorAccountNumber: acctNo,
     businessName: JOB.businessName || "",
     customerType: meter.type || null,      // auto-detected unless preset
     typeConfirmed: !!meter.type,
@@ -368,13 +390,13 @@ function blankAnswers(meter){
     unit: unitSeed,
     mailingSame: true,
     mailStreet:"", mailCity:"", mailState:"NY", mailZip:"",
-    contactName: JOB.contactName || JOB.customer || accountSeed || "",
+    contactName: JOB.contactName || JOB.customer || "",
     phone: JOB.phone || "", email: JOB.email || "",
     accessOk: true, accessName:"", accessPhone:"",
     taxExempt:false, taxCert:"",
     religiousExempt:false,
     signName:"", signAffil:"Owner", signAffilOther:"",
-    signMode:"type", signImage:"", printName: JOB.contactName || JOB.customer || accountSeed || "",
+    signMode:"type", signImage:"", printName: JOB.contactName || JOB.customer || "",
     signDate: TODAY,
     // auto-answers (not asked)
     serviceType:"Electric", dateResponsible: TODAY, pctSpace:"100"
@@ -479,8 +501,13 @@ function renderStep(){
   nav.classList.remove("hide");
   backBtn.style.visibility = "visible";
   var name = STEPS[state.step];
+  var mNow = state.meters[state.mi] || {};
+  var aNow = state.data[state.mi] || {};
+  var acctNow = String(aNow.priorAccountNumber || meterAccountNumber(mNow) || "").replace(/^#/, "");
+  var titleNow = meterTitleOnly(mNow);
   meterLabelEl.textContent = "Meter "+(state.mi+1)+" of "+state.meters.length+
-      (state.meters[state.mi].name ? " · "+state.meters[state.mi].name : "");
+      (titleNow ? " · "+titleNow : "")+
+      (acctNow ? " · #"+acctNow : "");
   stepCountEl.textContent = "Step "+(state.step+1)+" of "+STEPS.length;
   barEl.style.width = ((state.step)/(STEPS.length-1)*100)+"%";
   nextBtn.textContent = (name==="review") ? "" : "Next →";
@@ -552,6 +579,7 @@ function stepAccount(){
   var a = cur();
   card(
     head("Part A", "Whose name is the account under?", "The name that goes on the Con Edison bill. This is the only thing we truly need to start.")+
+    (a.priorAccountNumber ? '<div class="infobox"><span class="lead">Meter #</span>#'+esc(a.priorAccountNumber)+' goes on Part C of the form. It is not your name.</div>' : "")+
     '<label class="fl">Account name'+star(a.accountName)+'</label>'+
     '<input type="text" id="accountName" value="'+esc(a.accountName)+'" placeholder="Full name or company" autocomplete="organization" autocapitalize="words">'+
     help("accountName","Account name is required")+
@@ -794,6 +822,7 @@ function stepReview(){
     head("Almost done", "Check it over, then approve", "Everything below goes on the Con Edison Form A. Tap <b>Edit</b> on anything to fix it.")+
     G("Account", 0, [
       ["Account name", a.accountName],
+      ["Meter #", a.priorAccountNumber ? "#"+a.priorAccountNumber : ""],
       ["Business name", a.businessName],
       ["Type", a.customerType],
       ["Service type", "Electric ⚡ (auto)", true]
@@ -835,7 +864,9 @@ function renderDone(){
   '<div class="card success">'+
     '<div class="mark">✓</div>'+
     '<h1>Application submitted</h1>'+
-    '<p>'+esc(a.accountName || state.meters[state.mi].name)+' · '+esc(JOB.serviceStreet)+'</p>'+
+    '<p>'+esc(a.accountName || meterTitleOnly(state.meters[state.mi]))+
+      (a.priorAccountNumber ? ' · #'+esc(a.priorAccountNumber) : '')+
+      ' · '+esc(JOB.serviceStreet)+'</p>'+
     '<button class="pdf-btn" id="pdfBtn">📄 View / Download application (PDF)</button>'+
     '<div class="pdf-note" id="pdfNote">Fills the official Con Edison Form A with everything you entered.</div>'+
     '<div class="next-note" id="sendStatus">Sending your completed application to BLZ Electric…</div>'+
@@ -1047,7 +1078,7 @@ function sigClearCanvas(){ if(!_cx) return; _cx.save(); _cx.setTransform(1,0,0,1
 
 /* ===================== FILLED FORM A PDF ===================== */
 var CONED_PDF_URL = "/app/pro/forms/coned-application-for-service.pdf"; // real official Form A
-var PDF_FILL_SIZE = 11; // STANDARD fill size — matches/slightly exceeds the form's own font (form fields are auto-size 0 Tf, which renders too small)
+var PDF_FILL_SIZE = 12; // a bit bigger than 11 so filled text matches the form's printed type (fields are auto-size 0 Tf)
 var _conedPdfBytes = null;
 function sanitizeName(s){ return String(s||"").replace(/[\\/:*?"<>|]+/g," ").replace(/\s+/g," ").trim(); }
 /** Address + apt/PLP; multi-meter adds "1 of 2" (Levi 2026-08-02). */
@@ -1089,6 +1120,17 @@ async function buildFormAPdfBytes(a){
     setTF(form,"Zip", a.serviceZip);
     setTF(form,"CONTACT INFORMATION What is your telephone number", a.phone);
     setTF(form,"Email Address", a.email);
+
+    // Part C — prior account. "Acct No" is the meter account number, not the name.
+    var acctNo = String(a.priorAccountNumber || "").replace(/^#/, "").trim();
+    if(acctNo){
+      setTF(form,"Name_4", a.accountName);
+      setTF(form,"Acct No", acctNo);
+      setTF(form,"Address_4", a.serviceStreet);
+      setTF(form,"Part Supply FloorOffice Apartment_4", (a.unit||"").slice(0,6));
+      setTF(form,"TownCity_4", a.serviceCity);
+      setTF(form,"Zip_4", a.serviceZip);
+    }
 
     // Mailing (only if different from service)
     if(a.mailingSame===false){
@@ -1159,7 +1201,12 @@ async function buildFormAPdfBytes(a){
       }
     }catch(e){}
 
-    try{ form.updateFieldAppearances(); }catch(e){}
+    try{
+      var fillFont = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+      form.updateFieldAppearances(fillFont);
+    }catch(e){
+      try{ form.updateFieldAppearances(); }catch(e2){}
+    }
     return await doc.save({ updateFieldAppearances:true });
   }
 }

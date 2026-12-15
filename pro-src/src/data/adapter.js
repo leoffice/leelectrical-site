@@ -19,9 +19,9 @@
 //   api.timeTrackGet/timeTrackOp                    -> employee clock in/out + job time
 //   api.getProjects/saveProjects                    -> big-project SOV + requisitions
 //
-// Default: NetlifyStoreAdapter (live today). Set localStorage
+// Default: live store adapter (Cloudflare today). Set localStorage
 // lepro_adapter = "supabase" to switch once that backend ships — any method
-// the alternate adapter doesn't implement falls back to the Netlify one.
+// the alternate adapter doesn't implement falls back to the live one.
 import { createNetlifyAdapter } from "./netlifyAdapter.js";
 import { createSupabaseAdapter } from "./supabaseAdapter.js";
 
@@ -39,7 +39,7 @@ export function createAdapter(name = getAdapterName()) {
   const netlify = createNetlifyAdapter();
   if (name !== "supabase") return netlify;
   const supa = createSupabaseAdapter();
-  // Fallback: anything supabase doesn't do yet keeps working via netlify.
+  // Fallback: anything supabase doesn't do yet keeps working via the live store.
   return new Proxy(supa, {
     get(target, prop) {
       if (prop in target) return target[prop];

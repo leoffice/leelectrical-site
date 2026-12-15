@@ -89,55 +89,36 @@ function lineDisplayAmount(l) {
 }
 
 /**
- * Levi 2026-10-07: estimate emails were listing the same breakdown three times
- * (custom LINE ITEMS card + "Line items:" in the greeting + QBO 1 X $ dump).
- * One card. Greeting stays a greeting.
+ * Levi 2026-10-08: green box is Review and Accept only. Line items sit
+ * after Bill to, each description once, then qty × rate.
  */
-function estimateLineItemsCard(d, lines, total, tax) {
-  const row = (l) => {
+function lineItemsBlock(lines, serviceDate) {
+  const rows = lines.map((l) => {
     const optional = isOptionalLine(l);
     const amt = lineDisplayAmount(l);
+    const desc = String(l.description || '').trim();
+    const qty = l.qty == null || l.qty === '' ? 1 : l.qty;
+    const rate = Number(l.rate) || 0;
     return `
+    <table width="100%" cellpadding="0" cellspacing="0" border="0"
+           style="font-family:${T.font};color:${T.text};padding-top:14px;">
       <tr>
-        <td style="padding:10px 12px 10px 14px;border-bottom:1px solid #e6e9ee;font-size:14px;line-height:1.4;color:${T.text};vertical-align:top;">
-          ${nl2br(l.description)}
+        <td style="font-size:15px;padding:8px 12px 0 0;line-height:1.4;color:${T.text};vertical-align:top;">
+          ${desc ? nl2br(desc) : ''}
           ${optional ? `<div style="font-size:11px;color:${T.green};font-weight:bold;margin-top:4px;">Optional — not in the total</div>` : ''}
         </td>
-        <td width="92" style="width:92px;padding:10px 14px 10px 4px;border-bottom:1px solid #e6e9ee;text-align:right;white-space:nowrap;font-weight:bold;font-size:13px;color:${T.text};vertical-align:top;">${money(amt)}</td>
-      </tr>`;
-  };
-  const hasOptional = lines.some(isOptionalLine);
-  const requiredSum = lines
-    .filter((l) => !isOptionalLine(l))
-    .reduce((s, l) => s + lineDisplayAmount(l), 0);
-  const note = hasOptional
-    ? `<div style="padding:10px 14px 4px 14px;font-size:12px;line-height:1.45;color:${T.muted};">Each item is priced separately. Optional items are not in the total. Accept only the ones you want.</div>`
-    : `<div style="padding:10px 14px 4px 14px;font-size:12px;line-height:1.45;color:${T.muted};">Each item is priced separately. Accept only the ones you want.</div>`;
-  const taxRow = tax
-    ? `<tr>
-        <td style="padding:6px 14px 0 14px;font-size:13px;color:${T.muted};">Tax</td>
-        <td style="padding:6px 14px 0 14px;text-align:right;font-size:13px;color:${T.muted};">${money(tax)}</td>
-      </tr>`
-    : '';
+        <td width="92" style="width:92px;padding:8px 0 0 0;text-align:right;white-space:nowrap;font-weight:bold;font-size:15px;color:${T.text};vertical-align:top;">${money(amt)}</td>
+      </tr>
+      <tr>
+        <td colspan="2" style="font-size:13px;padding:6px 0 0 0;color:${T.muted};">${esc(qty)} X ${money(rate)}</td>
+      </tr>
+    </table>`;
+  }).join('');
   return `
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation"
-         style="font-family:${T.font};border:1px solid #cde1d6;border-radius:8px;overflow:hidden;margin:0 0 16px 0;">
-    <tr><td style="background-color:${T.green};color:#ffffff;font-size:12px;font-weight:bold;letter-spacing:.08em;padding:10px 14px;">LINE ITEMS</td></tr>
-    <tr><td style="padding:0;">
-      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};table-layout:fixed;">
-        ${lines.map(row).join('')}
-      </table>
-      ${note}
-      <div style="padding:10px 14px 14px 14px;text-align:center;">${btnRow(d, true)}</div>
-      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};">
-        ${taxRow}
-        <tr>
-          <td style="padding:4px 12px 14px 14px;font-size:14px;font-weight:bold;color:${T.text};">Total</td>
-          <td width="92" style="width:92px;padding:4px 14px 14px 4px;text-align:right;white-space:nowrap;font-size:15px;font-weight:bold;color:${T.text};">${money(requiredSum || total)}</td>
-        </tr>
-      </table>
-    </td></tr>
-  </table>`;
+  <div style="border-bottom:${T.rule};padding:18px 0;">
+    ${serviceDate ? `<div style="font-size:14px;color:${T.muted};padding:4px 0 0 0;">${esc(serviceDate)}</div>` : ''}
+    ${rows}
+  </div>`;
 }
 
 /**
@@ -208,25 +189,28 @@ function buildEmailBodyHTML(d) {
         <td class="le-fieldvalue" style="font-size:16px;padding:8px 5px 0 5px;overflow-wrap:anywhere;word-break:normal;">${esc(c.value)}</td>
       </tr>`).join('');
 
-  const lineItems = lines.map((l) => `
-    <table width="100%" cellpadding="0" cellspacing="0" border="0"
-           style="font-family:${T.font};color:${T.text};padding-top:14px;">
-      <tr><td style="font-size:14px;padding:8px 0 0 0;line-height:1.35;color:${T.muted};">${nl2br(l.description)}</td></tr>
-      <tr><td style="font-size:14px;padding:6px 0 0 0;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};">
-          <tr>
-            <td style="padding:0 20px 0 0;">${esc(l.qty)} X ${money(l.rate)}</td>
-            <td align="right" style="text-align:right;color:${T.text};font-size:14px;">${money(l.amount)}</td>
-          </tr>
-        </table>
-      </td></tr>
-    </table>`).join('');
+  const requiredSub = lines
+    .filter((l) => !isOptionalLine(l))
+    .reduce((s, l) => s + lineDisplayAmount(l), 0);
+  const displaySubtotal = isEstimate ? requiredSub : subtotal;
+  const displayTotal = isEstimate ? requiredSub + tax : total;
 
   const totalsRow = (label, value) => `
     <tr>
       <td style="padding:0 24px 12px 0;color:${T.text};font-size:14px;">${esc(label)}</td>
       <td style="text-align:right;padding:0 0 12px 0;font-size:14px;">${esc(value)}</td>
     </tr>`;
+
+  const estimateCta = d.viewLink
+    ? `<table cellpadding="0" cellspacing="0" border="0" style="margin:auto;"><tr>${btnCell("Review and Accept", d.viewLink, T.buttonBg)}</tr></table>`
+    : "";
+  const estimateBanner = `
+  <table width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="font-family:${T.font};width:100%;background-color:${T.bannerBg};text-align:center;border-radius:8px;">
+    <tr><td style="padding:22px 12px;">
+      ${estimateCta}
+    </td></tr>
+  </table>`;
 
   const invoiceBanner = `
   <table width="100%" cellpadding="0" cellspacing="0" border="0"
@@ -251,12 +235,12 @@ function buildEmailBodyHTML(d) {
   <div style="font-size:12px;text-align:center;color:${T.muted};margin-bottom:12px;letter-spacing:.04em;">
     ${docType}&nbsp;&nbsp; ${esc(d.docNumber)} DETAILS</div>
 
-  ${greeting ? `
-  <div style="font-size:15px;line-height:1.5;text-align:left;padding:4px 0 16px 0;">
-    <p style="margin:0;">${nl2br(greeting)}</p>
-  </div>` : ''}
+  ${isEstimate ? estimateBanner : invoiceBanner}
 
-  ${isEstimate ? estimateLineItemsCard(d, lines, total, tax) : invoiceBanner}
+  ${greeting ? `
+  <div style="font-size:15px;line-height:1.5;text-align:left;padding:16px 0 0 0;">
+    <p style="margin:12px 0;">${nl2br(greeting)}</p>
+  </div>` : ''}
 
   <!-- bill to -->
   <div style="background-color:${T.sectionBg};padding:16px 14px;margin:16px 0 0 0;border-radius:8px;">
@@ -270,23 +254,18 @@ function buildEmailBodyHTML(d) {
     </table>
   </div>
 
-  ${isEstimate ? '' : `
-  <!-- line items -->
-  <div style="border-bottom:${T.rule};padding:18px 0;">
-    ${d.serviceDate ? `<div style="font-size:14px;color:${T.muted};padding:4px 0 0 0;">${esc(d.serviceDate)}</div>` : ''}
-    ${lineItems}
-  </div>
+  ${lineItemsBlock(lines, d.serviceDate)}
 
   <!-- totals -->
   <div style="text-align:right;padding:18px 0 8px 0;">
     <table cellpadding="0" cellspacing="0" border="0" align="right" style="font-family:${T.font};color:${T.text};font-size:14px;">
-      ${totalsRow('Subtotal', money(subtotal))}
+      ${totalsRow('Subtotal', money(displaySubtotal))}
       ${totalsRow('Tax', money(tax))}
-      ${totalsRow('Total', money(total))}
-      ${totalsRow('Balance due', money(balanceDue))}
+      ${totalsRow('Total', money(displayTotal))}
+      ${isEstimate ? '' : totalsRow('Balance due', money(balanceDue))}
     </table>
   </div>
-  <div style="clear:both;"></div>`}
+  <div style="clear:both;"></div>
 
   ${(d.paymentMessageHtml || d.paymentMessage) ? `
   <div style="font-size:14px;padding:14px 0;text-align:left;border-bottom:${T.rule};color:${T.muted};line-height:1.5;">
@@ -339,19 +318,12 @@ function buildEmailHTML(d) {
         <td class="le-fieldvalue" style="font-size:18px;padding:10px 5px 0 5px;overflow-wrap:anywhere;word-break:normal;min-width:200px;">${esc(c.value)}</td>
       </tr>`).join('');
 
-  const lineItems = lines.map((l) => `
-    <table width="100%" cellpadding="0" cellspacing="0" border="0"
-           style="font-family:${T.font};color:${T.text};padding-top:20px;">
-      <tr><td style="font-size:16px;padding:10px 0 0 0;line-height:1.35;color:${T.muted};width:75%;">${nl2br(l.description)}</td></tr>
-      <tr><td style="font-size:16px;padding:10px 0 0 0;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};">
-          <tr>
-            <td style="padding:0 20px 0 0;">${esc(l.qty)} X ${money(l.rate)}</td>
-            <td align="right" style="text-align:right;color:${T.text};font-size:16px;">${money(l.amount)}</td>
-          </tr>
-        </table>
-      </td></tr>
-    </table>`).join('');
+  const lineItemsHtml = lineItemsBlock(lines, d.serviceDate);
+  const requiredSub = lines
+    .filter((l) => !isOptionalLine(l))
+    .reduce((s, l) => s + lineDisplayAmount(l), 0);
+  const displaySubtotal = isEstimate ? requiredSub : subtotal;
+  const displayTotal = isEstimate ? requiredSub + tax : total;
 
   const totalsRow = (label, value) => `
     <tr>
@@ -401,9 +373,13 @@ function buildEmailHTML(d) {
   <table width="100%" cellpadding="0" cellspacing="0" border="0"
          style="font-family:${T.font};width:100%;background-color:${T.bannerBg};text-align:center;">
     <tr><td style="padding:31px 0 20px 0;">
-      <div style="font-size:16px;font-weight:bold;color:${T.text};">${isEstimate ? 'TOTAL' : 'DUE ' + esc(d.dueDate)}</div>
+      ${isEstimate
+        ? (d.viewLink
+          ? `<div style="padding:0 0 10px 0;"><table cellpadding="0" cellspacing="0" border="0" style="margin:auto;"><tr>${btnCell("Review and Accept", d.viewLink, T.buttonBg)}</tr></table></div>`
+          : "")
+        : `<div style="font-size:16px;font-weight:bold;color:${T.text};">${'DUE ' + esc(d.dueDate)}</div>
       <div style="font-size:48px;font-weight:bold;color:${T.text};padding:9px 0 12px 0;">${money(d.amountDue)}</div>
-      <div style="padding:0 0 10px 0;">${btnRow(d, isEstimate)}</div>
+      <div style="padding:0 0 10px 0;">${btnRow(d, false)}</div>`}
     </td></tr>
   </table>
 
@@ -433,21 +409,20 @@ function buildEmailHTML(d) {
   </table>
 </td></tr>
 
-${isEstimate ? '' : `<!-- line items -->
-<tr><td style="border-bottom:${T.rule};padding:40px 40px;">
-  ${d.serviceDate ? `<div style="font-size:16px;color:${T.muted};padding:10px 0 0 0;">${esc(d.serviceDate)}</div>` : ''}
-  ${lineItems}
+<!-- line items -->
+<tr><td style="padding:24px 40px 0 40px;">
+  ${lineItemsHtml}
 </td></tr>
 
 <!-- totals -->
-<tr><td align="right" style="padding:40px 40px 20px 0;">
+<tr><td align="right" style="padding:24px 40px 20px 0;">
   <table cellpadding="0" cellspacing="0" border="0" style="font-family:${T.font};color:${T.text};font-size:18px;">
-    ${totalsRow('Subtotal', money(subtotal))}
+    ${totalsRow('Subtotal', money(displaySubtotal))}
     ${totalsRow('Tax', money(tax))}
-    ${totalsRow('Total', money(total))}
-    ${totalsRow('Balance due', money(balanceDue))}
+    ${totalsRow('Total', money(displayTotal))}
+    ${isEstimate ? '' : totalsRow('Balance due', money(balanceDue))}
   </table>
-</td></tr>`}
+</td></tr>
 
 <!-- payment message (HTML form allows a clickable "Link" after Zelle) -->
 ${(d.paymentMessageHtml || d.paymentMessage) ? `

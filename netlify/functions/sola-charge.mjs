@@ -1,7 +1,10 @@
 import {
   applyApprovedSolaPayment,
   chargeFromPrincipal,
+  findJobId,
   fmtAmt,
+  invoiceAlreadyPaid,
+  loadMergedJob,
   parseMoney,
   todayISO,
 } from "./sola-shared.mjs";
@@ -249,6 +252,19 @@ export default async (req, env = {}) => {
 
   if (!invoiceNo) return json({ ok: false, error: "invoiceNo required" }, 400);
   if (principal <= 0) return json({ ok: false, error: "Enter a payment amount" }, 400);
+
+  const existingId = await findJobId(invoiceNo, jobId);
+  const existingJob = await loadMergedJob(existingId, invoiceNo);
+  if (invoiceAlreadyPaid(existingJob)) {
+    return json(
+      {
+        ok: false,
+        alreadyPaid: true,
+        error: "This invoice is already paid.",
+      },
+      409
+    );
+  }
 
   // ——— ACH / check process path (debit bank account) ———
   if (wantAch) {

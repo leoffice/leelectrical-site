@@ -13,7 +13,7 @@ import { fmtInvoiceDate } from "./invoicePdf.js";
 import { changeOrderPrintDocNumber, isChangeOrderJob } from "./changeOrder.js";
 import { tenantCompany, tenantPaymentLines, tenantZelleInstructions } from "./tenantBranding.js";
 import { formatPrintDescription } from "./printDescription.js";
-import { isPermitRenewDoc, resolveBillToAddress } from "./docBillTo.js";
+import { invoiceBillToLines, isPermitRenewDoc, twoLineServiceAddress } from "./docBillTo.js";
 
 /**
  * Header company block for the QBO template. Functions rather than consts:
@@ -234,22 +234,21 @@ export function mapJobToQbDocData(job, kind = "invoice") {
   const invoiceDateRaw = existingDate || (!hasDocNo ? todayStr() : existingDate || todayStr());
   const dueDateRaw = job.dueDate || (isInvoice ? addDays(invoiceDateRaw, 1) : "");
 
-  const billName = (job.customer || job.businessName || job.personName || "").trim();
-  // Renew: contact under Bill To — never fall back to the service street (Levi 2026-08-10).
-  const billAddr = resolveBillToAddress(job);
+  const bill = invoiceBillToLines(job);
+  const billName = bill.name;
+  const billAddr = bill.addressLines.join("\n");
   // Street only for the PDF — apartment prints as its own parallel field.
   const svcStreet = effectiveServiceAddress(job).trim();
   const apartment = String(job?.apartment || "")
     .trim()
     .replace(/^#/, "");
   const customFields = [];
-  // Show when street differs from bill-to, or apartment is set (even if street matches).
-  // Permit renew invoices always print Service Address (Levi 2026-08-10).
-  const billCmp = billAddr.toLowerCase();
-  const hasApt = !!apartment;
-  const forceService = isPermitRenewDoc(job);
-  if (svcStreet && (svcStreet.toLowerCase() !== billCmp || hasApt || forceService)) {
-    customFields.push({ label: "Service Address", value: svcStreet });
+  const forceService = isPermitRenewDoc(job) || bill.alwaysService;
+  if (svcStreet && forceService) {
+    customFields.push({
+      label: "Service Address",
+      value: twoLineServiceAddress(svcStreet).join("\n") || svcStreet,
+    });
   }
 
   const firstServiceDate = lines.find((ln) => ln.serviceDate)?.serviceDate;

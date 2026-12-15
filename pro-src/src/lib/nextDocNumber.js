@@ -2,35 +2,40 @@
 // Used when Save is pressed with an empty Inv # / Est # field so the job
 // leaves "draft" and shows a real number immediately.
 //
-// Levi 2026-08-04: NEW LE Pro invoices use LE-2700, LE-2701, … so staff can
-// tell LE-created docs from older QBO-only numbers (231xxx / 251xxx). Existing
-// numbers are never rewritten.
+// Levi 2026-10-13: invoices and estimates share one series. The next number
+// after 260700 is 260701. Nothing new may reuse 260700 or lower, including
+// the 2019xx series, the 251xxx series, or the old LE-27xx series.
+// Existing numbers already on a job are never rewritten.
 
 const COUNTER_KEY = "le-pro-doc-no-counter";
 
-/** New LE Pro invoice series — LE-2700, LE-2701, … (Levi 2026-08-04). */
+/** Historical prefix. New numbers are plain (260701), not LE-260701. */
 export const LE_INVOICE_PREFIX = "LE-";
 /**
- * Next number the LE series continues from. Levi 2026-08-11: resume at 2712
- * after the runaway numbers below were issued.
+ * First number a new invoice or estimate may take.
+ * 260700 is already used. The next one is 260701.
  */
-export const LE_INVOICE_START = 2712;
+export const DOC_SERIES_START = 260701;
+/** @deprecated alias — same floor as DOC_SERIES_START. */
+export const LE_INVOICE_START = DOC_SERIES_START;
 
 /**
- * The LE series is a small human counter — anything this size or larger is a
- * legacy QuickBooks number (231xxx / 251xxx) that must never seed it.
- *
- * Levi 2026-08-11: invoices came out as LE-251858 / LE-251859. A legacy QBO
- * number had reached the device's local counter, and the old floor guard only
- * checked `floor >= LE_INVOICE_START`, so 251858 sailed through and every new
- * invoice continued from there. A ceiling closes that: a poisoned counter, or
- * an LE-prefixed legacy number already on the board, is now ignored.
+ * Numbers at or above this are not part of the human series.
+ * 2019xx / 251xxx / LE-27xx sit below DOC_SERIES_START and are ignored.
+ * A poisoned counter above this ceiling is ignored too.
  */
-export const LE_INVOICE_MAX = 100000;
+export const LE_INVOICE_MAX = 1000000;
+export const DOC_SERIES_MAX = LE_INVOICE_MAX;
 
-/** True when n is a plausible LE-series counter value. */
-function inLeRange(n) {
-  return Number.isFinite(n) && n > 0 && n < LE_INVOICE_MAX;
+/** True when n can sit in the 260701 series (260700 counts as already used). */
+function inSeriesRange(n) {
+  return Number.isFinite(n) && n >= DOC_SERIES_START - 1 && n < DOC_SERIES_MAX;
+}
+
+/** Numeric core when it belongs to the current series. Legacy numbers → 0. */
+function seriesCore(raw) {
+  const n = numericDocCore(raw);
+  return inSeriesRange(n) ? n : 0;
 }
 
 /** Leading numeric core of a doc number.
@@ -49,33 +54,53 @@ export function isLeInvoiceNo(raw) {
   return /^LE-\d+/i.test(String(raw || "").trim());
 }
 
-function counterFloor(kind) {
+function readCounter() {
   try {
     const stored = JSON.parse(localStorage.getItem(COUNTER_KEY) || "{}");
-    const n = Number(stored[kind] || 0);
-    if (kind === "invoice" && Number.isFinite(n) && n >= LE_INVOICE_MAX) {
-      // Self-heal a poisoned counter so this device stops issuing LE-251xxx.
-      delete stored[kind];
-      try {
-        localStorage.setItem(COUNTER_KEY, JSON.stringify(stored));
-      } catch {
-        /* ignore quota */
-      }
-      return 0;
-    }
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    return stored && typeof stored === "object" ? stored : {};
   } catch {
-    return 0;
+    return {};
   }
 }
 
-function bumpCounter(kind, value) {
-  if (kind === "invoice" && !inLeRange(value)) return;
+/** Highest stored counter that is already in the 2607xx series. Legacy values are scrubbed. */
+function counterFloor() {
+  const stored = readCounter();
+  let best = 0;
+  let dirty = false;
+  for (const kind of ["invoice", "estimate", "series"]) {
+    const n = Number(stored[kind] || 0);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    if (!inSeriesRange(n)) {
+      delete stored[kind];
+      dirty = true;
+      continue;
+    }
+    if (n > best) best = n;
+  }
+  if (dirty) {
+    try {
+      localStorage.setItem(COUNTER_KEY, JSON.stringify(stored));
+    } catch {
+      /* ignore quota */
+    }
+  }
+  return best;
+}
+
+function bumpCounter(value) {
+  if (!(value >= DOC_SERIES_START && value < DOC_SERIES_MAX)) return;
   try {
-    const stored = JSON.parse(localStorage.getItem(COUNTER_KEY) || "{}");
-    const prev = Number(stored[kind] || 0);
+    const stored = readCounter();
+    const prev = Math.max(
+      Number(stored.series || 0),
+      Number(stored.invoice || 0),
+      Number(stored.estimate || 0)
+    );
     if (value > prev) {
-      stored[kind] = value;
+      stored.series = value;
+      stored.invoice = value;
+      stored.estimate = value;
       localStorage.setItem(COUNTER_KEY, JSON.stringify(stored));
     }
   } catch {
@@ -84,47 +109,31 @@ function bumpCounter(kind, value) {
 }
 
 /**
- * Highest known number on the board + local counter floor.
- * Estimates and invoices use separate sequences.
- * For invoices: only LE-#### numbers count toward the new series max
- * (legacy 251xxx must not push past LE-2700).
+ * Highest number already in the shared 2607xx series, across invoices and
+ * estimates. 2019xx, 251xxx, and LE-27xx do not count. The floor is 260700
+ * so the next issued number is at least 260701.
+ * `kind` is kept for callers; both kinds share one counter.
  */
-export function maxDocNumberOnBoard(jobs, kind) {
-  const key = kind === "estimate" ? "estimateNo" : "invoiceNo";
+export function maxDocNumberOnBoard(jobs, _kind) {
   let max = 0;
   for (const j of jobs || []) {
-    const raw = String(j?.[key] || "").trim();
-    if (kind === "invoice") {
-      // New series: only LE-#### (ignore pure legacy QBO numbers for next-LE).
-      if (!isLeInvoiceNo(raw)) continue;
-      const n = numericDocCore(raw);
-      // LE-251859 and friends are legacy numbers wearing the LE- prefix; they
-      // must not drag the series up to 251860.
-      if (!inLeRange(n)) continue;
-      if (n > max) max = n;
-    } else {
-      const n = numericDocCore(raw);
+    for (const key of ["invoiceNo", "estimateNo"]) {
+      const n = seriesCore(j?.[key]);
       if (n > max) max = n;
     }
   }
-  const floor = counterFloor(kind);
-  if (kind === "invoice") {
-    // Counter only applies if already in LE series range (avoid 251902 floor).
-    const leFloor = floor >= LE_INVOICE_START && inLeRange(floor) ? floor : 0;
-    return Math.max(max, leFloor, LE_INVOICE_START - 1);
-  }
-  return Math.max(max, floor);
+  const floor = counterFloor();
+  return Math.max(max, floor, DOC_SERIES_START - 1);
 }
 
 /**
  * Next free doc number as a string. Bumps the local counter so back-to-back
  * creates on a partial job list don't reissue the same number.
- * Invoices → LE-2700, LE-2701, … Estimates stay plain numeric.
+ * Invoices and estimates share 260701, 260702, …
  */
 export function nextDocNumberFromJobs(jobs, kind = "invoice") {
   const next = maxDocNumberOnBoard(jobs, kind) + 1;
-  bumpCounter(kind, next);
-  if (kind === "invoice") return `${LE_INVOICE_PREFIX}${next}`;
+  bumpCounter(next);
   return String(next);
 }
 
@@ -140,6 +149,10 @@ export function resolveDocNumberOnSave({
   const cur = String(existing || "").trim();
   if (cur) return cur;
   const pref = String(preferred || "").trim();
-  if (pref) return pref;
+  if (pref) {
+    const n = numericDocCore(pref);
+    // A preferred label at or below 260700 (including 2019xx) must not be reused.
+    if (!(n > 0 && n < DOC_SERIES_START)) return pref;
+  }
   return nextDocNumberFromJobs(jobs, kind);
 }

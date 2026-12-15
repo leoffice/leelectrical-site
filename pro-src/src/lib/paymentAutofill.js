@@ -56,10 +56,12 @@ export function hasAchBankFromExtracted(extracted) {
 /**
  * True when vision returned something we can put on the form (partial OK).
  * Empty / failed extracts must NOT show green "Autofilled" / "Read from check".
+ * Date alone does not count — models often invent today's date when the photo
+ * was not actually read (Levi 2026-08-17 check Autofill miss).
  */
 export function hasUsefulPaymentAutofill(extracted) {
   const patch = paymentAutofillPatch(extracted);
-  return !!(patch.amt || patch.ref || patch.memo || patch.invoiceNo || patch.name || patch.dt);
+  return !!(patch.amt || patch.ref || patch.memo || patch.invoiceNo || patch.name);
 }
 
 /**

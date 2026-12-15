@@ -9,6 +9,7 @@ import DescriptionField from "./DescriptionField.jsx";
 import CalendarSearchSheet from "./CalendarSearchSheet.jsx";
 import AddAppointmentSheet from "./AddAppointmentSheet.jsx";
 import { useStore } from "../state/store.jsx";
+import { holdPromptScansForMs } from "../lib/promptScanner.js";
 import { useIsInternal } from "../state/tenant.jsx";
 import { evStart, todayStr } from "../lib/format.js";
 import {
@@ -229,6 +230,7 @@ export default function NewJobFlow() {
           title="Add a payment"
           note={context ? "Pre-filled from this page — attach a picture or pick type" : "Attach a picture or pick payment type"}
           onClick={() => {
+            holdPromptScansForMs(25_000);
             const next = paymentFabStep(context, jobs);
             setNewJob({
               step: "paymentIntro",

@@ -59,29 +59,27 @@ export function calendarTitleForInsight(insight) {
 }
 
 /**
- * Force meter-install defaults: 1h + 1d reminders (same as inspection),
- * share-with-customer when we have an email.
+ * Force meter-install defaults: 1h + 1d reminders (same as inspection).
+ * Customer email invite stays OFF unless Levi checked it on Approve.
  */
 export function ensureMeterInstallSelections(insight, job, selected) {
   const next = new Set(selected || []);
   if (insight?.appointmentType === "meter_installation") {
     next.add("remind_1h");
     next.add("remind_1d");
-    if (job?.email) next.add("guest_email");
   }
   return next;
 }
 
 /**
- * Force inspection defaults Levi requires for the test:
- * 1h + 1d reminders, share-with-customer when we have an email.
+ * Force inspection defaults: 1h + 1d reminders.
+ * Guest invite is opt-in on the Approve card (Levi 2026-08-25/26).
  */
 export function ensureInspectionSelections(insight, job, selected) {
   const next = new Set(selected || []);
   if (insight?.appointmentType === "inspection") {
     next.add("remind_1h");
     next.add("remind_1d");
-    if (job?.email) next.add("guest_email");
   }
   return next;
 }
@@ -120,7 +118,7 @@ export function buildCalendarPayload(insight, job, selected) {
     start: dt || new Date().toISOString().slice(0, 16),
     end: end || undefined,
     durationMinutes: APPOINTMENT_DURATION_MINUTES,
-    location: sel.has("calendar_location") ? location : location,
+    location,
     description,
     guests,
     attendees: guests,
@@ -325,17 +323,7 @@ export async function applyEmailInsight({
     }
   } else if (selected.has("calendar") && insight?.dateTime && scheduleable) {
     const payload = buildCalendarPayload(insight, job, selected);
-    // Always email the customer invite when we have their address (Levi: "then email").
-    if (job?.email && !payload.guests?.length) {
-      const emails = [];
-      for (const part of String(job.email).split(/[,;\s]+/)) {
-        const e = part.trim();
-        if (e && e.includes("@") && !emails.includes(e)) emails.push(e);
-      }
-      payload.guests = emails;
-      payload.attendees = emails;
-      payload.notifyCustomer = emails.length > 0;
-    }
+    // Only email the customer when guest_email was checked on Approve.
     customerEmailed = !!(payload.notifyCustomer && payload.guests?.length);
     payload.sendUpdates = customerEmailed ? "all" : "none";
     // Stable key by place+start so original + forward of the same set don't double-create.

@@ -2,7 +2,14 @@ import { getStore } from "./lib/storage/index.mjs";
 import { rotateJsonBackup } from "./blob-backup.mjs";
 import { resolveTenant } from "./lib/tenant.mjs";
 import { conditionalJson, optionsResponse } from "./lib/etag.mjs";
-import { deepMerge, capAuditLog } from "./lib/ovPatch.mjs";
+import {
+  deepMerge,
+  capAuditLog,
+  dropEmptyFilledWinsPatch,
+  filledWinsJob,
+  mergeOverlayFilledWins,
+} from "./lib/ovPatch.mjs";
+import { refreshStoredLinksForJob } from "./lib/payLinkRefresh.mjs";
 
 // Cross-device sync for the dashboard's user edits (follow-ups, completed steps,
 // notes, paid flags, paperwork). GET returns the state; POST saves it.
@@ -42,24 +49,34 @@ export default async (req) => {
     const cur = (await store.get(KEY, { type: "json" })) || { ov: {}, ts: 0 };
     const ov = cur.ov || {};
     const id = String(body.id);
-    ov[id] = deepMerge(ov[id] || {}, body.patch || {});
+    const prev = ov[id] || {};
+    const patch = dropEmptyFilledWinsPatch(prev, body.patch || {});
+    ov[id] = filledWinsJob(prev, deepMerge(prev, patch));
     if (id.charAt(0) !== "_") ov[id]._savedAt = ts;
     if (ov._auditLog) ov._auditLog = capAuditLog(ov._auditLog);
     await rotateJsonBackup(store, KEY, { ov, ts });
+    if (id.charAt(0) !== "_") {
+      try {
+        await refreshStoredLinksForJob({ id, ...ov[id] });
+      } catch (err) {
+        console.error("[state] pay-link refresh failed", err);
+      }
+    }
     return json({ ok: true, ts, patched: id });
   }
   if (req.method === "POST") {
     let body = {};
     try { body = await req.json(); } catch (e) {}
     const ts = Date.now();
-    const ov = body.ov || {};
-    if (ov._auditLog) {
-      ov._auditLog = capAuditLog(ov._auditLog);
-    } else {
+    const cur = (await store.get(KEY, { type: "json" })) || { ov: {} };
+    const incoming = body.ov || {};
+    const ov = mergeOverlayFilledWins(cur.ov || {}, incoming);
+    if (incoming._auditLog) {
+      ov._auditLog = capAuditLog(incoming._auditLog);
+    } else if (cur.ov && cur.ov._auditLog) {
       // Clients never receive _auditLog anymore (GET strips it) — a legacy
       // full-ov POST echoing that view back must not erase the stored log.
-      const cur = (await store.get(KEY, { type: "json" })) || { ov: {} };
-      if (cur.ov && cur.ov._auditLog) ov._auditLog = cur.ov._auditLog;
+      ov._auditLog = cur.ov._auditLog;
     }
     await rotateJsonBackup(store, KEY, { ov, ts });
     return json({ ok: true, ts });
@@ -72,7 +89,7 @@ export default async (req) => {
   const url = new URL(req.url);
   if (url.searchParams.get("audit") !== "1" && cur.ov && cur.ov._auditLog) {
     const { _auditLog, ...rest } = cur.ov;
-    return conditionalJson(req, { ...cur, ov: rest }, { prefix: "sa", ts: cur.ts || 0 });
+    return conditionalJson(req, { ...cur, ov: rest, guard: "later-wins" }, { prefix: "sa", ts: cur.ts || 0 });
   }
-  return conditionalJson(req, cur, { prefix: "s", ts: cur.ts || 0 });
+  return conditionalJson(req, { ...cur, guard: "later-wins" }, { prefix: "s", ts: cur.ts || 0 });
 };

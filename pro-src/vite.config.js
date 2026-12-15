@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 import { PRODUCT_BRAND } from "../shared/productBrand.mjs";
 
 // The app builds into the repo at app/pro/ — the site deploys the repo root
-// statically (see netlify.toml: publish = "."), so the BUILT output is
+// statically (publish dir = repo root), so the BUILT output is
 // committed and served at https://leelectrical.us/app/pro/.
 
 /**

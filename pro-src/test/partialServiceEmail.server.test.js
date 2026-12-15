@@ -125,6 +125,31 @@ describe("partial-service invoice email (server compose)", () => {
     expect(sent.text).not.toContain(CONED_REFUND_MARKER);
   });
 
+  it("a ConEd service-call item gets the refund block even when the message omitted it", async () => {
+    const job = {
+      id: "qbo-251910",
+      customer: "Mendel Cohen",
+      email: "customer@example.com",
+      invoiceNo: "251910",
+      amount: "$210",
+      address: "100 Kingston Ave",
+      invoiceLines: [
+        {
+          itemName: "8 Coned Service:8 Coned Service",
+          description: "Coned ticket — main service entrance",
+          qty: 1,
+          unitPrice: 210,
+        },
+      ],
+    };
+    const res = await send(job, { message: "" });
+    expect(res.ok).toBe(true);
+    expect(sent.html).toContain(CONED_REFUND_MARKER);
+    expect(sent.html).toContain("30 Flatbush Ave 11217");
+    expect(sent.text).toContain("718-643-6943");
+    expect(sent.html).not.toContain("Claims AdministrationClaims");
+  });
+
   it("keeps the standard shell: one View/Pay CTA, logo header, PDF attached", async () => {
     await send(PARTIAL_JOB, { message: "" });
     expect(sent.html.match(/View\/Pay Invoice/g) || []).toHaveLength(1);

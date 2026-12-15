@@ -30,14 +30,17 @@ export default function QboSyncSheet({ job, customerJobs, contextLabel, onClose 
   const needsScope = selected?.sub;
   const canConfirm = kind && (selected?.global || hasContext) && (!needsScope || scope);
 
-  const run = async () => {
+  const run = () => {
     if (!canConfirm) return;
     onClose();
     if (kind === "refresh") {
-      await syncNow();
+      showToast("Refreshing…");
+      void Promise.resolve(syncNow()).catch(() => {
+        showToast("Refresh failed — try again");
+      });
       return;
     }
-    await runQboSync({
+    void runQboSync({
       kind,
       scope,
       job,
@@ -47,6 +50,8 @@ export default function QboSyncSheet({ job, customerJobs, contextLabel, onClose 
       refreshJobs,
       api,
       patchAndSave,
+    }).catch(() => {
+      showToast("Sync failed — try again");
     });
   };
 

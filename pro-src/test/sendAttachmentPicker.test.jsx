@@ -19,6 +19,11 @@ import { setActiveTenantConfig } from "../src/lib/tenantBranding.js";
 import DocEmailComposeSheet from "../src/components/DocEmailComposeSheet.jsx";
 import SendDocConfirmSheet from "../src/components/SendDocConfirmSheet.jsx";
 
+vi.mock("../src/lib/invoicePdf.js", () => ({
+  buildEstimatePdfFromJob: vi.fn(async () => new Blob(["%PDF-1.4 est"], { type: "application/pdf" })),
+  buildInvoicePdfFromJob: vi.fn(async () => new Blob(["%PDF-1.4 inv"], { type: "application/pdf" })),
+}));
+
 const leTenant = {
   profile: {
     companyName: "BLZ Electric Inc.",
@@ -105,6 +110,15 @@ describe("listSendAttachmentOptions", () => {
     expect(listSendAttachmentOptions({ job: {} })).toEqual([]);
     expect(listSendAttachmentOptions({})).toEqual([]);
   });
+
+  it("a letter attached to the invoice from Job information is on for invoice send, off for estimate", () => {
+    const draft = approvedLetter();
+    draft.attachToInvoice = true;
+    const inv = listSendAttachmentOptions({ job: { letterDrafts: [draft] }, kind: "invoice" });
+    const est = listSendAttachmentOptions({ job: { letterDrafts: [draft] }, kind: "estimate" });
+    expect(inv[0].defaultOn).toBe(true);
+    expect(est[0].defaultOn).toBe(false);
+  });
 });
 
 describe("selection → email parts", () => {
@@ -154,6 +168,26 @@ describe("DocEmailComposeSheet picker", () => {
     });
   }
 
+  it("the document is not a checkbox and always goes on the email", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    render(
+      <DocEmailComposeSheet
+        kind="estimate"
+        jobEmail="c@x.com"
+        initialEmail="c@x.com"
+        attachmentOptions={[]}
+        qboOn={false}
+        onClose={() => {}}
+        onSend={onSend}
+      />
+    );
+    expect(screen.queryByTestId("doc-attachment-fixed-box")).not.toBeInTheDocument();
+    expect(screen.getByTestId("doc-attachment-fixed")).toHaveTextContent(/On this email/i);
+    await user.click(screen.getByTestId("doc-send-local"));
+    expect(onSend.mock.calls[0][0].includePrimaryPdf).toBe(true);
+  });
+
   it("lists each attachment with its own checkbox and sends only checked keys", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
@@ -170,8 +204,8 @@ describe("DocEmailComposeSheet picker", () => {
       />
     );
     expect(screen.getByTestId("doc-attachment-picker")).toBeInTheDocument();
-    // Fixed row: the document PDF itself is always included.
-    expect(screen.getByTestId("doc-attachment-fixed")).toHaveTextContent(/always included/i);
+    expect(screen.getByTestId("doc-attachment-fixed")).toHaveTextContent(/On this email/i);
+    expect(screen.queryByTestId("doc-attachment-fixed-box")).not.toBeInTheDocument();
     // Both options pre-checked (approved letter + opted-in file).
     expect(screen.getByTestId("doc-attachment-pick-box-1")).toBeChecked();
     expect(screen.getByTestId("doc-attachment-pick-box-2")).toBeChecked();
@@ -184,7 +218,7 @@ describe("DocEmailComposeSheet picker", () => {
     expect(sent.includeAttachments).toBe(true);
   });
 
-  it("no options → no picker, send still works (records with no attachments)", async () => {
+  it("no extra files still shows the generated PDF, Review, and Add a file", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
     render(
@@ -198,7 +232,11 @@ describe("DocEmailComposeSheet picker", () => {
         onSend={onSend}
       />
     );
-    expect(screen.queryByTestId("doc-attachment-picker")).not.toBeInTheDocument();
+    expect(screen.getByTestId("doc-attachment-picker")).toBeInTheDocument();
+    expect(screen.getByTestId("doc-attachment-fixed")).toHaveTextContent(/On this email/i);
+    expect(screen.queryByTestId("doc-attachment-fixed-box")).not.toBeInTheDocument();
+    expect(screen.getByTestId("doc-attachment-fixed-review")).toHaveTextContent(/Review/i);
+    expect(screen.getByTestId("doc-attachment-add-file")).toBeInTheDocument();
     await user.click(screen.getByTestId("doc-send-local"));
     expect(onSend).toHaveBeenCalled();
     expect(onSend.mock.calls[0][0].attachmentKeys).toEqual([]);
@@ -208,6 +246,27 @@ describe("DocEmailComposeSheet picker", () => {
 
 describe("SendDocConfirmSheet picker (resend path)", () => {
   beforeEach(() => setActiveTenantConfig(leTenant));
+
+  it("the invoice stays on the email and unchecking the extra file leaves it off", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn();
+    const job = {
+      id: "j-primary",
+      email: "c@x.com",
+      estimateNo: "201988",
+      customer: "Aaron Balken",
+      attachments: [{ id: "att-rebate", name: "Rebate guide", url: "https://x/rebate.pdf" }],
+    };
+    render(<SendDocConfirmSheet job={job} kind="estimate" onBack={() => {}} onApprove={onApprove} />);
+    expect(screen.queryByTestId("send-confirm-primary-box")).not.toBeInTheDocument();
+    expect(screen.getByTestId("send-confirm-primary")).toHaveTextContent(/On this email/i);
+    expect(screen.getByTestId("send-confirm-attachment-box-1")).toBeChecked();
+    await user.click(screen.getByTestId("send-confirm-attachment-box-1"));
+    await user.click(screen.getByTestId("send-confirm-approve"));
+    const model = onApprove.mock.calls[0][0];
+    expect(model.includePrimaryPdf).toBe(true);
+    expect(model.attachmentRows).toEqual([]);
+  });
 
   it("lists the job's attachments and passes only checked rows on approve", async () => {
     const user = userEvent.setup();
@@ -236,14 +295,59 @@ describe("SendDocConfirmSheet picker (resend path)", () => {
     expect(model.attachmentRows[0].letterId).toBe(draft.id);
   });
 
-  it("job without attachments keeps the legacy model (no attachmentRows key)", async () => {
+  it("payment link is a checkbox on the same sheet — uncheck drops it", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn();
+    const job = { id: "j-pay", email: "c@x.com", invoiceNo: "251860", customer: "Zalman" };
+    render(
+      <SendDocConfirmSheet
+        job={job}
+        kind="invoice"
+        withPay
+        payUrl="https://leelectrical.us/pay/251860-x"
+        onBack={() => {}}
+        onApprove={onApprove}
+      />
+    );
+    expect(screen.getByTestId("send-confirm-pay-box")).toBeChecked();
+    await user.click(screen.getByTestId("send-confirm-pay-box"));
+    await user.click(screen.getByTestId("send-confirm-approve"));
+    const model = onApprove.mock.calls[0][0];
+    expect(model.withPay).toBe(false);
+    expect(model.includePaymentLink).toBe(false);
+    expect(model.payUrl).toBe("");
+  });
+
+  it("job without extra files still passes empty attachmentRows (no silent auto-attach)", async () => {
     const user = userEvent.setup();
     const onApprove = vi.fn();
     const job = { id: "j2", email: "c@x.com", invoiceNo: "251901", customer: "X" };
     render(<SendDocConfirmSheet job={job} kind="invoice" onBack={() => {}} onApprove={onApprove} />);
     expect(screen.queryByTestId("send-confirm-attachment-picker")).not.toBeInTheDocument();
+    expect(screen.getByTestId("send-confirm-attachments")).toBeInTheDocument();
+    expect(screen.getByTestId("send-confirm-primary-review")).toHaveTextContent(/Review/i);
+    expect(screen.getByTestId("send-confirm-add-file")).toBeInTheDocument();
     await user.click(screen.getByTestId("send-confirm-approve"));
     expect(onApprove).toHaveBeenCalled();
-    expect("attachmentRows" in onApprove.mock.calls[0][0]).toBe(false);
+    expect(onApprove.mock.calls[0][0].attachmentRows).toEqual([]);
+  });
+
+  it("Review opens the generated PDF on the page instead of downloading", async () => {
+    if (!URL.createObjectURL) URL.createObjectURL = vi.fn(() => "blob:test-local-doc");
+    else vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test-local-doc");
+    if (!URL.revokeObjectURL) URL.revokeObjectURL = vi.fn();
+    const user = userEvent.setup();
+    const job = {
+      id: "j3",
+      email: "c@x.com",
+      estimateNo: "201988",
+      customer: "Aaron Balken",
+      attachments: [{ id: "att-5", name: "Rebate guide", url: "https://x/rebate.pdf" }],
+    };
+    render(<SendDocConfirmSheet job={job} kind="estimate" onBack={() => {}} onApprove={() => {}} />);
+    expect(screen.getByTestId("send-confirm-attachment-box-1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("send-confirm-primary-review"));
+    expect(await screen.findByTestId("local-doc-viewer")).toBeInTheDocument();
+    expect(screen.getByTestId("local-doc-frame")).toBeInTheDocument();
   });
 });

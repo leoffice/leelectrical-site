@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  STATE_KEY,
   buildDepositJobFromPayload,
   createInvoicePayloadFromJob,
+  depositInvoiceJobId,
   depositInvoiceNo,
   isEstimatePayload,
+  overlayDepositInvoicePatch,
+  overlayEstimateAcceptedPatch,
   progressBillLines,
 } from "../../netlify/functions/lib/estimateLanding.mjs";
 
@@ -45,5 +49,29 @@ describe("estimateLanding server helpers", () => {
     expect(cmd.estimateNo).toBe("25499");
     expect(cmd.progressBilling).toBe(true);
     expect(cmd.lines[0].qty).toBe(1);
+  });
+
+  it("writes overlay to ov-v1 — the key LE Pro actually reads", () => {
+    expect(STATE_KEY).toBe("ov-v1");
+  });
+
+  it("makes a sibling local-dep invoice job and leaves the estimate as an estimate", () => {
+    const job = buildDepositJobFromPayload(payload, { depositPct: 50, invoiceNo: "D-201987" });
+    expect(depositInvoiceJobId("201987")).toBe("local-dep-201987");
+    const inv = overlayDepositInvoicePatch(job, { originalJobId: "local-1" });
+    expect(inv._new).toBe(true);
+    expect(inv.invoiceNo).toBe("D-201987");
+    expect(inv.estimateNo).toBe("25499");
+    expect(inv.linkedEstimateJobId).toBe("local-1");
+    expect(inv.paid).toBe(false);
+    expect(inv.status.Invoiced.s).toBe("done");
+    const est = overlayEstimateAcceptedPatch({
+      invoiceNo: "D-201987",
+      invoiceJobId: "local-dep-201987",
+    });
+    expect(est.linkedInvoiceNo).toBe("D-201987");
+    expect(est.linkedInvoiceJobId).toBe("local-dep-201987");
+    expect(est.invoiceNo).toBeUndefined();
+    expect(est.status.Accepted.s).toBe("done");
   });
 });

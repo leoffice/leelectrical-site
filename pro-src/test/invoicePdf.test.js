@@ -41,7 +41,7 @@ describe("invoicePdf field mapping", () => {
     expect(d.total).toBe(2300);
     expect(d.paid).toBe(2300);
     expect(d.balanceDue).toBe(0);
-    expect(d.serviceAddress).toBe("");
+    expect(d.serviceAddress).toBe("1370 Carroll St, Brooklyn, NY 11213");
   });
 
   it("existing invoice keeps stored date (never invents today)", () => {
@@ -195,5 +195,39 @@ describe("invoicePdf generation", () => {
     const text = await blob.text();
     expect(text).toContain("Test Customer");
     expect(text).toContain("999");
+  });
+
+  it("Mendel Drizin View uses the designed green invoice, not the plain fallback", async () => {
+    const blob = await buildInvoicePdfFromJob({
+      customer: "Mendel drizin",
+      billingAddress: "447 crown st, brooklyn, ny, 11225",
+      serviceAddress: "481 Crown St, brooklyn, NY 11225",
+      apartment: "B3",
+      invoiceNo: "LE-2724",
+      invoiceDate: "2026-09-16",
+      dueDate: "2026-09-17",
+      amount: "$225",
+      paid: true,
+      openBalance: 0,
+      invoiceLines: [
+        {
+          description:
+            "Electrical services:.\n- Troubleshooting.\n- repair of electrical issue.\n\nPrice includes travel time to the service address, up to 45 minutes of service, plus the cost of materials.\nWork performed in accordance with NEC and applicable local code requirements.",
+          qty: 1,
+          unitPrice: 225,
+        },
+      ],
+    });
+    const text = await blob.text();
+    expect(text.startsWith("%PDF-1.4")).toBe(true);
+    expect(text).toContain("LE-2724");
+    expect(text).toContain("Mendel drizin");
+    expect(text).toContain("ImLogo");
+    expect(text).toContain("DESCRIPTION");
+    // Designed clone paints INVOICE / DESCRIPTION in #066a34.
+    expect(text).toContain("0.023529411764705882 0.41568627450980394 0.20392156862745098 rg");
+    expect(text).toContain("/F2 16 Tf");
+    // Plain fallback titles INVOICE in black 20pt; designed uses 16pt green.
+    expect(text).not.toMatch(/0 0 0 rg\nBT \/F2 20 Tf 1 0 0 1 [^\n]+ Tm \(INVOICE\)/);
   });
 });

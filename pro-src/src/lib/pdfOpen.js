@@ -108,19 +108,23 @@ export function downloadPdfBlob(blob, filename = "document.pdf") {
 export function openPdfForNativeView({ blob, url, filename = "document.pdf" } = {}) {
   const pdf = ensurePdfBlob(blob);
   if (pdf) {
-    // 1) Open blob URL in a new tab — Samsung/Android Chrome often renders PDF pages here.
+    // Desktop (Windows Chrome included): open the blob in a tab and do NOT
+    // also fire a named download — that is what saved the PDF instead of
+    // showing it on the page.
     try {
       openPdfBlob(pdf);
     } catch {
-      /* continue to download */
+      /* continue */
     }
-    // 2) Named download — iOS Quick Look + Android Downloads/Files open path.
-    try {
-      downloadPdfBlob(pdf, filename);
-    } catch {
-      /* ignore */
+    if (isMobilePdfHost()) {
+      try {
+        downloadPdfBlob(pdf, filename);
+      } catch {
+        /* ignore */
+      }
+      return "download";
     }
-    return "download";
+    return "tab";
   }
   if (url) {
     openPdfUrl(url);

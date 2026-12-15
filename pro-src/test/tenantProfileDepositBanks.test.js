@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PROFILE,
+  LE_PROFILE,
   depositBanksFromProfile,
   mergeProfile,
   normalizeDepositBanks,
 } from "../src/lib/tenantProfile.js";
 
 describe("tenantProfile deposit banks", () => {
-  it("seeds deposit banks on the default company profile", () => {
-    expect(DEFAULT_PROFILE.depositBanks).toEqual([
+  it("keeps LE deposit banks on the flagship seed only", () => {
+    expect(LE_PROFILE.depositBanks).toEqual([
       "Martin Dorkin",
       "Wells Fargo",
       "BLZ Chase",
     ]);
+    expect(DEFAULT_PROFILE.depositBanks).toEqual([]);
   });
 
   it("mergeProfile keeps custom deposit banks", () => {
@@ -24,7 +26,11 @@ describe("tenantProfile deposit banks", () => {
     expect(normalizeDepositBanks("A\nB, C")).toEqual(["A", "B", "C"]);
   });
 
-  it("depositBanksFromProfile falls back to seed when empty", () => {
-    expect(depositBanksFromProfile({ depositBanks: [] })).toEqual(DEFAULT_PROFILE.depositBanks);
+  it("depositBanksFromProfile keeps an empty list empty (no BLZ fill)", () => {
+    expect(depositBanksFromProfile({ depositBanks: [] })).toEqual([]);
+  });
+
+  it("LE profile still carries the flagship banks", () => {
+    expect(depositBanksFromProfile(LE_PROFILE)).toEqual(LE_PROFILE.depositBanks);
   });
 });

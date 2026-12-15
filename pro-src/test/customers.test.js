@@ -72,7 +72,8 @@ describe("namesNearDuplicate", () => {
     expect(namesNearDuplicate("Arthur koptiv", "Arthur Koptive")).toBe(true); // lev 1
     expect(namesNearDuplicate("Meir Kabakov", "Meir Kabakow")).toBe(true); // lev 1
     expect(namesNearDuplicate("Meir Kabakov", "Mier Kabakov")).toBe(true); // lev 2 (swap)
-    expect(namesNearDuplicate("Meir Kabakov", "Kabakov")).toBe(true); // contains, 7-char overlap
+    expect(namesNearDuplicate("Meir Kabakov", "Kabakov")).toBe(false); // one-word name is not a match
+    expect(namesNearDuplicate("Chaim", "Chaim Wiener")).toBe(false);
     expect(namesNearDuplicate("PERETZ CHEIN", "Peretz Chein LLC")).toBe(true); // contains
   });
   it("negative pairs", () => {

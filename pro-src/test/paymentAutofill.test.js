@@ -104,4 +104,9 @@ describe("paymentAutofill", () => {
     expect(hasStrongPaymentAutofill({ checkNumber: "1042" })).toBe(true);
     expect(hasUsefulPaymentAutofill({ payer: "Only Name" })).toBe(true);
   });
+
+  it("date-only extract is not useful (model invents today on unread photos)", () => {
+    expect(hasUsefulPaymentAutofill({ date: "2026-08-17", confidence: "low" })).toBe(false);
+    expect(hasUsefulPaymentAutofill({ date: "2026-08-17", amount: 450 })).toBe(true);
+  });
 });

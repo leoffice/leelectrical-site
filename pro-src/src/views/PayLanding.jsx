@@ -7,13 +7,13 @@ import {
   estimatePdfUrl,
   invoicePdfUrl,
   isEstimateLanding,
+  payLandingAlreadyPaid,
   resolvePayLandingToken,
 } from "../lib/payLanding.js";
-import { openPdfUrl } from "../lib/pdfOpen.js";
+import { isMobilePdfHost, openPdfUrl } from "../lib/pdfOpen.js";
 import {
   PDF_RETRIEVE_STAGES,
   invoicePdfAvailable,
-  retrieveInvoicePdf,
 } from "../lib/payInvoicePdf.js";
 import {
   feeEnabledInPayload,
@@ -32,9 +32,12 @@ import {
   buildAchAuthLetter,
   validateAchAuthorization,
 } from "../lib/achAuth.js";
+import LocalDocViewer from "../components/LocalDocViewer.jsx";
+import { mapJobToQbDocData } from "../lib/jobToQbDoc.js";
 import {
   buildDepositInvoicePdfB64,
   buildEstimatePdfBlobFromPayload,
+  buildInvoiceJobFromPayload,
   buildInvoicePdfBlobFromPayload,
   depositAmountFromPayload,
   depositPctFromPayload,
@@ -48,6 +51,7 @@ import {
   productName,
   tenantAltPayHandles,
   tenantLocality,
+  tenantShortName,
 } from "../lib/tenantBranding.js";
 import { functionsBase } from "../lib/functionsBase.js";
 import {
@@ -191,6 +195,7 @@ export default function PayLanding() {
   const [depositDone, setDepositDone] = useState(null);
   /** Client-built estimate PDF object URL when docs store has no file yet. */
   const [localEstPdfUrl, setLocalEstPdfUrl] = useState("");
+  const [onPagePaper, setOnPagePaper] = useState(null);
   const localEstPdfUrlRef = useRef("");
   const [checkFile, setCheckFile] = useState(null);
   const [checkB64, setCheckB64] = useState("");
@@ -266,12 +271,11 @@ export default function PayLanding() {
   // Branding: BUILD seed while single-tenant (pay token does not yet resolve tenant B).
   const profile = config.profile || {};
   const logo = config.branding?.logoUrl || DEFAULT_LOGO;
-  // Short trading name — this page has always shown "BLZ Electric", not the
-  // legal "… Inc." carried on the invoice PDF.
+  // Short trading name from the tenant profile — never a hard-coded company.
   const brandName =
-    profile.shortName || profile.legalName || profile.companyName || "BLZ Electric";
+    tenantShortName(config) || profile.legalName || profile.companyName || "";
   const subline = [tenantLocality(config), profile.tagline].filter(Boolean).join(" · ");
-  const website = profile.website || "leelectrical.us";
+  const website = profile.website || "";
 
   useEffect(() => {
     if (!token) {
@@ -345,10 +349,9 @@ export default function PayLanding() {
     setPdfErr("");
 
     (async () => {
-      // rf = the link was refreshed with NEW amounts — the stored PDF still
-      // shows the old ones, so build from the live payload instead.
-      const preferBuilt = data.rf === 1 || data.rf === true;
-      const ok = preferBuilt ? false : await invoicePdfAvailable(storePdfSrc);
+      // The stored file can be the old plain sheet. View always builds the
+      // green invoice from the link.
+      const ok = false;
       if (!alive) return;
       if (ok) {
         revokeLocal();
@@ -415,6 +418,7 @@ export default function PayLanding() {
   const balanceDue = parseMoney(data.d) || parseMoney(data.a);
   const showService = addressesDiffer(data.ba, data.sa);
   const paidLines = Array.isArray(data.ps) ? data.ps.filter((p) => p?.a) : [];
+  const alreadyPaid = payLandingAlreadyPaid(data);
 
   const saveAmount = () => {
     const n = parseMoney(draft);
@@ -427,6 +431,10 @@ export default function PayLanding() {
 
 
   const submitPayment = async () => {
+    if (alreadyPaid) {
+      setPayErr("This invoice is already paid.");
+      return;
+    }
     if (payBusy || payAmount <= 0) return;
     if (!cardReady) {
       setPayErr("Card fields still loading — wait a moment");
@@ -476,72 +484,49 @@ export default function PayLanding() {
     return true;
   };
 
-  const openInvoicePdf = async (e) => {
-    e?.preventDefault?.();
-    if (!data?.i) return;
-    // Prefer already-ready source (store or client blob).
-    if (pdfReady && pdfSrc) {
-      openPdfUrl(pdfSrc);
-      return;
-    }
-    // Estimates: never wait on host — build from payload if needed.
-    if (isEstimate) {
-      try {
-        if (openLocalBuiltPdf(await buildEstimatePdfBlobFromPayload(data))) return;
-      } catch {
-        /* fall through */
-      }
-      setPdfErr("Estimate PDF is not available yet. Please contact the office.");
-      return;
-    }
-    // Refreshed amounts → stored PDF is stale; build from the live payload.
-    if (data.rf === 1 || data.rf === true) {
-      try {
-        if (openLocalBuiltPdf(await buildInvoicePdfBlobFromPayload(data))) return;
-      } catch {
-        /* fall through to the store path */
-      }
-    }
+  const showInvoiceOnPage = (payload) => {
+    const kind = isEstimateLanding(payload) ? "estimate" : "invoice";
+    const job = kind === "estimate" ? null : buildInvoiceJobFromPayload(payload);
+    const paperJob =
+      job ||
+      {
+        customer: String(payload?.c || "").trim(),
+        estimateNo: String(payload?.i || "").trim(),
+        title: String(payload?.w || "").trim(),
+        serviceAddress: String(payload?.sa || "").trim(),
+        billingAddress: String(payload?.ba || "").trim(),
+        amount: payload?.a,
+        estimateLines: Array.isArray(payload?.lines) ? payload.lines : [],
+      };
+    setOnPagePaper({ kind, data: mapJobToQbDocData(paperJob, kind) });
     setPdfErr("");
-    setPdfBusy(true);
-    setPdfPhase("checking");
-    const result = await retrieveInvoicePdf({
-      url: storePdfSrc,
-      invoiceNo: data.i,
-      jobId: data.j || "",
-      payload: data,
-      onPhase: setPdfPhase,
-    });
     setPdfBusy(false);
     setPdfPhase("idle");
-    if (result?.ok && result.blobUrl) {
-      if (localEstPdfUrlRef.current) {
-        try {
-          URL.revokeObjectURL(localEstPdfUrlRef.current);
-        } catch {
-          /* ignore */
-        }
+  };
+
+  const openInvoicePdf = async (e) => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    if (!data?.i) return;
+    // Phone: stay on this page. A new window is the black-and-white sheet,
+    // or a second screen that asks for View.
+    if (isMobilePdfHost()) {
+      try {
+        showInvoiceOnPage(data);
+      } catch {
+        setPdfErr("Couldn't open the invoice on this phone. The old sheet was not opened.");
       }
-      localEstPdfUrlRef.current = result.blobUrl;
-      setLocalEstPdfUrl(result.blobUrl);
-      setPdfReady(true);
-      openPdfUrl(result.blobUrl);
       return;
     }
-    if (result?.ok && storePdfSrc) {
-      setPdfReady(true);
-      openPdfUrl(storePdfSrc);
-      return;
-    }
-    // Last resort: pure client build (same layout as office).
     try {
-      if (openLocalBuiltPdf(await buildInvoicePdfBlobFromPayload(data))) return;
+      const built = isEstimate
+        ? await buildEstimatePdfBlobFromPayload(data)
+        : await buildInvoicePdfBlobFromPayload(data);
+      if (openLocalBuiltPdf(built)) return;
     } catch {
       /* fall through */
     }
-    setPdfErr(
-      "We couldn't open the invoice PDF. Please try again, or contact the office for a copy."
-    );
+    setPdfErr("Couldn't open the invoice. The old black-and-white sheet was not opened.");
   };
 
   const applyCheckFile = async (file) => {
@@ -687,7 +672,7 @@ export default function PayLanding() {
   };
 
   const achAuthLetter = buildAchAuthLetter({
-    companyName: brandName || profile.legalName || "BLZ Electric Inc.",
+    companyName: brandName || profile.legalName || profile.companyName || "",
     customerName: checkName || data?.c || "",
     amountLabel: fmtMoneyPrecise(payAmount) || String(payAmount),
     invoiceNo: data?.i || "",
@@ -799,6 +784,10 @@ export default function PayLanding() {
   };
 
   const processAchPayment = async () => {
+    if (alreadyPaid) {
+      setCheckErr("This invoice is already paid.");
+      return;
+    }
     if (checkBusy || !data?.i) return;
     setCheckProcessConfirm(false);
     setCheckBusy(true);
@@ -888,6 +877,14 @@ export default function PayLanding() {
   if (isEstimate) {
     return (
       <div className="min-h-screen bg-slate-50">
+        {onPagePaper ? (
+          <LocalDocViewer
+            paper={onPagePaper}
+            title={"Estimate" + (data?.i ? " #" + data.i : "")}
+            filename={"Estimate_" + (data?.i || "document") + ".pdf"}
+            onClose={() => setOnPagePaper(null)}
+          />
+        ) : null}
         <header className="bg-white border-b border-slate-200 px-4 py-6 pt-safe shadow-sm">
           <div className="max-w-lg mx-auto flex flex-col items-center text-center gap-2">
             <img
@@ -1106,6 +1103,14 @@ export default function PayLanding() {
   // ——— Invoice: View & Pay ———
   return (
     <div className="min-h-screen bg-slate-50">
+      {onPagePaper ? (
+        <LocalDocViewer
+          paper={onPagePaper}
+          title={(isEstimate ? "Estimate" : "Invoice") + (data?.i ? " #" + data.i : "")}
+          filename={(isEstimate ? "Estimate_" : "Invoice_") + (data?.i || "document") + ".pdf"}
+          onClose={() => setOnPagePaper(null)}
+        />
+      ) : null}
       {pdfBusy && pdfPhase !== "idle" ? (
         <PdfRetrieveOverlay
           phase={pdfPhase}
@@ -1146,10 +1151,8 @@ export default function PayLanding() {
                 <p className="text-base font-semibold text-slate-800 mt-1 leading-snug">{data.c}</p>
               ) : null}
             </div>
-            <a
-              href={pdfReady ? pdfSrc : pdfSrc || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
               className={`text-sm font-bold rounded-xl px-3 py-1.5 shrink-0 ${
                 pdfBusy
                   ? "bg-brand-soft text-brand pointer-events-none opacity-70"
@@ -1159,7 +1162,7 @@ export default function PayLanding() {
               onClick={openInvoicePdf}
             >
               {pdfBusy ? "Retrieving…" : "View invoice"}
-            </a>
+            </button>
           </div>
 
           <div className={`grid gap-2 text-sm ${showService ? "sm:grid-cols-2" : ""}`}>
@@ -1340,7 +1343,7 @@ export default function PayLanding() {
                     </Row>
                   </>
                 ) : null}
-                {includeFee ? (
+                {includeFee && !alreadyPaid ? (
                   <>
                     <Row label="Processing fee (3.5%)" value={fmtMoneyPrecise(fee)} />
                     <Row label="Total charge" value={fmtMoneyPrecise(chargeTotal)} bold />
@@ -1351,7 +1354,19 @@ export default function PayLanding() {
           })()}
         </div>
 
+        {alreadyPaid ? (
+          <div className="card p-4 mb-3 text-center" data-testid="pay-already-paid">
+            <div className="text-3xl mb-2">✅</div>
+            <h2 className="font-bold text-slate-900 text-base mb-1">This invoice is paid</h2>
+            <p className="text-sm text-slate-600">
+              You cannot pay it again. If you were sent a second permit, open that other invoice.
+            </p>
+          </div>
+        ) : null}
+
         {/* Method tabs: only methods enabled in Settings (profile.paymentMethods) */}
+        {!alreadyPaid ? (
+        <>
         <div
           className="rounded-xl border border-slate-200 bg-slate-50 p-1 flex gap-1 mb-3"
           data-testid="pay-method-tabs"
@@ -1735,6 +1750,8 @@ export default function PayLanding() {
               </div>
             ) : null}
           </div>
+        ) : null}
+        </>
         ) : null}
 
         {/* Alternate rails from Settings (Zelle / Venmo / Cash App) — handles only */}

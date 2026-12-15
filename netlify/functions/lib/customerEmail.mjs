@@ -75,6 +75,7 @@ export async function sendCustomerEmail({
   ctaUrl,
   /** Optional pre-built INNER html (table, bold facts). Still wrapped in branded shell. */
   htmlBody,
+  idempotencyKey = "",
 }) {
   const intended = String(customerEmail || to || "").trim();
   // Customers often store "a@x.com, b@y.com" — every valid address gets the
@@ -174,12 +175,15 @@ export async function sendCustomerEmail({
   applyOfficeBcc(payload, { recipients, testMode });
 
   try {
+    const headers = {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    };
+    const idem = String(idempotencyKey || "").trim().slice(0, 256);
+    if (idem) headers["Idempotency-Key"] = idem;
     const res = await fetch(RESEND_URL, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => ({}));

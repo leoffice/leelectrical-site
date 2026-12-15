@@ -10,6 +10,7 @@ import { resolvePdfLogoImageSync } from "./companyLogoPdf.js";
 import { qbCompany } from "./jobToQbDoc.js";
 import { qbMoney } from "./qbInvoicePdf.js";
 import { tenantCompany } from "./tenantBranding.js";
+import { stripCountryFromAddress } from "./docBillTo.js";
 
 const PAGE_W = 612;
 const PAGE_H = 792;
@@ -302,8 +303,20 @@ export function buildQbStatementPdf(model, overrides = {}) {
   y += 14;
   pg.text(M, y, model?.customerName || "Customer", { size: 10, bold: true, color: BLACK });
   y += 13;
-  if (model?.billingAddress) {
-    for (const ln of String(model.billingAddress).split(/\n/)) {
+  const billAddr = stripCountryFromAddress(model?.billingAddress || "");
+  if (billAddr) {
+    for (const ln of billAddr.split(/\n/)) {
+      if (!ln.trim()) continue;
+      pg.text(M, y, ln.trim().slice(0, 70), { size: 9, color: BLACK });
+      y += 12;
+    }
+  }
+  const svcAddr = stripCountryFromAddress(model?.serviceAddress || "");
+  if (svcAddr && svcAddr.toLowerCase() !== billAddr.toLowerCase()) {
+    y += 8;
+    pg.text(M, y, "SERVICE ADDRESS", { size: 9.15, color: GRAY });
+    y += 14;
+    for (const ln of svcAddr.split(/\n/)) {
       if (!ln.trim()) continue;
       pg.text(M, y, ln.trim().slice(0, 70), { size: 9, color: BLACK });
       y += 12;

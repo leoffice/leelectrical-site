@@ -1,4 +1,4 @@
-// Pure merge logic for the Netlify store model — kept dependency-free so it
+// Pure merge logic for the live store model — kept dependency-free so it
 // can be unit-tested and reused by both the adapter and the staged-changes UI.
 //
 // Model (matches app/sleek.html + netlify/functions/state.mjs):

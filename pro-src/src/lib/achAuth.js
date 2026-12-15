@@ -4,7 +4,7 @@
  */
 
 export function buildAchAuthLetter({
-  companyName = "BLZ Electric Inc.",
+  companyName = "",
   customerName = "",
   amountLabel = "",
   invoiceNo = "",
@@ -12,7 +12,7 @@ export function buildAchAuthLetter({
   accountType = "checking",
   dateLabel = "",
 } = {}) {
-  const company = String(companyName || "BLZ Electric Inc.").trim() || "BLZ Electric Inc.";
+  const company = String(companyName || "").trim() || "the company";
   const who = String(customerName || "the account holder").trim() || "the account holder";
   const amt = String(amountLabel || "the amount shown").trim() || "the amount shown";
   const inv = String(invoiceNo || "").trim();

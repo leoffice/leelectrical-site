@@ -12,9 +12,12 @@ import {
   STATE_KEY,
   buildDepositJobFromPayload,
   createInvoicePayloadFromJob,
+  depositInvoiceJobId,
   depositInvoiceNo,
   isEstimatePayload,
   money,
+  overlayDepositInvoicePatch,
+  overlayEstimateAcceptedPatch,
   parseMoney,
   todayISO,
 } from "./lib/estimateLanding.mjs";
@@ -94,47 +97,87 @@ async function enqueueCommand({ type, jobId, payload, idempotencyKey, lane = "de
   return { deduped: false, command };
 }
 
-async function patchJobEstimateAction(jobId, patch) {
+function mergeOvJob(ov, jobId, patch) {
   if (!jobId) return;
+  const prev = ov[jobId] || {};
+  ov[jobId] = {
+    ...prev,
+    ...patch,
+    status: { ...(prev.status || {}), ...(patch.status || {}) },
+    updatedAt: Date.now(),
+  };
+}
+
+async function writeOverlay(patches) {
   const stateStore = getStore("jobstate");
   const cur =
     (await stateStore.get(STATE_KEY, { type: "json", consistency: "strong" })) ||
     { ov: {}, ts: 0 };
   const ov = cur.ov || {};
-  const prev = ov[jobId] || {};
-  const nextStatus = {
-    ...(prev.status || {}),
-    ...(patch.status || {}),
-  };
-  ov[jobId] = {
-    ...prev,
-    ...patch,
-    status: nextStatus,
-    updatedAt: Date.now(),
-  };
+  for (const [id, patch] of Object.entries(patches || {})) {
+    if (id) mergeOvJob(ov, id, patch);
+  }
   cur.ov = ov;
   cur.ts = Date.now();
   await stateStore.setJSON(STATE_KEY, cur);
+}
 
-  // Also merge onto jobsdata when the job exists there.
+async function upsertJobsdataJob(jobId, patch) {
+  if (!jobId || !patch) return;
   try {
     const jobsStore = getStore("jobsdata");
     const jobsDoc =
       (await jobsStore.get(JOBS_KEY, { type: "json", consistency: "strong" })) || { jobs: [] };
-    const idx = (jobsDoc.jobs || []).findIndex((j) => String(j.id) === String(jobId));
-    if (idx >= 0) {
-      const j = jobsDoc.jobs[idx];
-      jobsDoc.jobs[idx] = {
-        ...j,
-        ...patch,
-        status: { ...(j.status || {}), ...(patch.status || {}) },
-      };
-      jobsDoc.ts = Date.now();
-      await jobsStore.setJSON(JOBS_KEY, jobsDoc);
-    }
+    const jobs = Array.isArray(jobsDoc.jobs) ? jobsDoc.jobs : [];
+    const idx = jobs.findIndex((j) => String(j.id) === String(jobId));
+    const next = {
+      ...(idx >= 0 ? jobs[idx] : {}),
+      ...patch,
+      id: jobId,
+      status: {
+        ...((idx >= 0 ? jobs[idx].status : null) || {}),
+        ...(patch.status || {}),
+      },
+    };
+    if (idx >= 0) jobs[idx] = next;
+    else jobs.unshift(next);
+    jobsDoc.jobs = jobs;
+    jobsDoc.ts = Date.now();
+    await jobsStore.setJSON(JOBS_KEY, jobsDoc);
   } catch (err) {
-    console.error("[estimate-action] jobsdata merge failed", err);
+    console.error("[estimate-action] jobsdata upsert failed", err);
   }
+}
+
+/** Approve stamps the estimate only — never turns it into an invoice. */
+async function patchJobEstimateAction(jobId, patch) {
+  if (!jobId) return;
+  await writeOverlay({ [jobId]: patch });
+  await upsertJobsdataJob(jobId, patch);
+}
+
+/**
+ * Customer deposit → a NEW overlay invoice job (local-dep-{est}).
+ * The estimate stays an estimate. Writes ov-v1 so LE Pro actually sees it.
+ */
+async function upsertDepositInvoiceOverlay(payload, job) {
+  const estNo = String(job.estimateNo || payload.en || payload.i || "").trim();
+  const originalId = String(payload.j || job.id || "").trim();
+  const invoiceJobId = depositInvoiceJobId(estNo || job.invoiceNo);
+  const invoicePatch = overlayDepositInvoicePatch(job, { originalJobId: originalId });
+  const estimatePatch = overlayEstimateAcceptedPatch({
+    invoiceNo: job.invoiceNo,
+    invoiceJobId,
+    approvedAt: payload.approvedAt,
+  });
+  const patches = { [invoiceJobId]: invoicePatch };
+  if (originalId && originalId !== invoiceJobId) patches[originalId] = estimatePatch;
+  await writeOverlay(patches);
+  await upsertJobsdataJob(invoiceJobId, { id: invoiceJobId, ...invoicePatch });
+  if (originalId && originalId !== invoiceJobId) {
+    await upsertJobsdataJob(originalId, estimatePatch);
+  }
+  return { invoiceJobId, originalId };
 }
 
 async function handleApprove(code, record) {
@@ -153,14 +196,7 @@ async function handleApprove(code, record) {
   await savePayRecord(code, record);
 
   const jobId = String(payload.j || "").trim();
-  await patchJobEstimateAction(jobId, {
-    estimateApprovedAt: payload.approvedAt,
-    estimateApprovedBy: "customer",
-    status: {
-      Accepted: { s: "done", d: todayISO() },
-      Estimate: { s: "done", d: todayISO() },
-    },
-  });
+  await patchJobEstimateAction(jobId, overlayEstimateAcceptedPatch({ approvedAt: payload.approvedAt }));
 
   return json({
     ok: true,
@@ -173,6 +209,17 @@ async function handleDeposit(code, record, body) {
   const payload = record.payload || {};
   const depositPct = parseMoney(body.depositPct ?? payload.dp ?? 50) || 50;
   if (payload.depositDone && payload.depositInvoiceNo) {
+    // Re-upsert overlay so a prior write to the dead jobstate-v1 key (or a
+    // missing sibling job) still produces a visible invoice in LE Pro.
+    try {
+      const existing = buildDepositJobFromPayload(payload, {
+        depositPct,
+        invoiceNo: payload.depositInvoiceNo,
+      });
+      await upsertDepositInvoiceOverlay(payload, existing);
+    } catch (err) {
+      console.error("[estimate-action] deposit already overlay upsert failed", err);
+    }
     return json({
       ok: true,
       action: "deposit",
@@ -184,7 +231,9 @@ async function handleDeposit(code, record, body) {
     });
   }
 
-  const lines = Array.isArray(payload.lines) ? payload.lines : [];
+  const lines = Array.isArray(body.lines) && body.lines.length
+    ? body.lines.filter((ln) => ln && ln.on !== 0 && ln.optional !== 1)
+    : (Array.isArray(payload.lines) ? payload.lines : []).filter((ln) => ln && ln.on !== 0);
   if (!lines.length) {
     return json(
       {
@@ -214,29 +263,14 @@ async function handleDeposit(code, record, body) {
     );
   }
 
-  // Mark estimate accepted + stamp invoice on job overlay.
-  const jobId = String(payload.j || "").trim();
-  await patchJobEstimateAction(jobId, {
-    estimateApprovedAt: payload.approvedAt || new Date().toISOString(),
-    estimateApprovedBy: payload.approved ? payload.estimateApprovedBy || "customer" : "customer",
-    invoiceNo,
-    invoiceLines: job.invoiceLines,
-    amount: total,
-    openBalance: total,
-    estimateNo: estNo,
-    invoiceProgressBilling: true,
-    depositPct,
-    status: {
-      Estimate: { s: "done", d: todayISO() },
-      Accepted: { s: "done", d: todayISO() },
-      Invoiced: { s: "done", d: todayISO() },
-    },
-  });
+  // New invoice job in LE Pro immediately. Estimate stays an estimate.
+  const jobId = String(payload.j || job.id || "").trim();
+  const overlayIds = await upsertDepositInvoiceOverlay(payload, job);
 
-  // Queue QBO create_invoice (host listener).
+  // Queue QBO create_invoice (host listener) against the new invoice job.
   await enqueueCommand({
     type: "create_invoice",
-    jobId,
+    jobId: overlayIds.invoiceJobId || jobId,
     payload: createInvoicePayloadFromJob(job, { progressPct: depositPct }),
     idempotencyKey: `est-deposit-create:${estNo}:${invoiceNo}`,
     lane: "deterministic",

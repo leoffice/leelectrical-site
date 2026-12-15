@@ -72,14 +72,15 @@ describe("helenIntake", () => {
         address: "189 Windzer Way, Hillsdale NJ",
         callerId: "+16469207217",
       }),
-    ).toBe("");
+    ).toBe("May I have your name? Are you calling regarding 189 Windzer Way, or is this a new service?");
     expect(
       spokenConfirm({
         found: true,
         name: "Caller",
         address: "189 Windzer Way",
       }),
-    ).toBe("");
+    ).toBe("May I have your name? Are you calling regarding 189 Windzer Way, or is this a new service?");
+    expect(spokenConfirm({ found: true, name: "", address: "" })).toBe("May I have your name?");
   });
 
   it("parses clock hours the way Helen should say them", () => {
@@ -91,10 +92,12 @@ describe("helenIntake", () => {
     expect(spokenHour(13, 0)).toBe("1 pm");
     expect(spokenHour(16, 0)).toBe("4 pm");
     expect(spokenHour(9, 30)).toBe("9:30 am");
+    expect(spokenWindowsLine([{ spoken: "I have hours for tomorrow, between 9 and 12, at 2, or between 4 and 5." }])).not.toMatch(/4:00|12:00|2:00/);
     expect(dialWasMiss({ status: "no-answer" })).toBe(true);
-    expect(dialWasMiss({ status: "completed", durationSec: 8 })).toBe(true);
+    expect(dialWasMiss({ status: "completed", durationSec: 8 })).toBe(false);
     expect(dialWasMiss({ status: "completed", answeredBy: "machine_start" })).toBe(true);
     expect(dialWasMiss({ status: "completed", durationSec: 45 })).toBe(false);
+    expect(dialWasMiss({ status: "completed", durationSec: 4 })).toBe(false);
   });
 
   it("maps tomorrow and weekdays from a fixed today", () => {
@@ -247,13 +250,15 @@ describe("helenIntake", () => {
       days: 1,
       nowMs: Date.parse("2026-09-15T12:00:00-04:00"),
     });
-    expect(days[0].spoken).toContain("tomorrow, the 16th");
+    expect(days[0].spoken).toContain("tomorrow");
+    expect(days[0].spoken).not.toMatch(/16th|September|the 16/);
     expect(days[0].spoken).toContain("I have an appointment");
     expect(days[0].spoken).toMatch(/between 9 and 12/);
     expect(days[0].spoken).not.toMatch(/4:00|9:30 AM|12:00/);
     expect(days[0].spoken).toMatch(/between 2 and 5/);
     expect(spokenWindowsLine(days)).toBe(days[0].spoken);
-    expect(spokenDay("2026-09-16", "2026-09-15")).toBe("tomorrow, the 16th");
+    expect(spokenDay("2026-09-16", "2026-09-15")).toBe("tomorrow");
+    expect(spokenDay("2026-09-17", "2026-09-15")).toBe("Thursday");
   });
 
   it("recognizes a management company and skips inventing billing", () => {

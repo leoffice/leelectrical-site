@@ -19,7 +19,7 @@ export async function invoicePdfAvailable(url) {
   }
 }
 
-/** Ask Netlify to generate locally or enqueue fetch_pdf (QBO fallback). */
+/** Ask the app API to generate locally or enqueue fetch_pdf (QBO fallback). */
 export async function requestInvoicePdfFetch(invoiceNo, jobId = "") {
   const res = await fetch(docsFetchUrl(), {
     method: "POST",

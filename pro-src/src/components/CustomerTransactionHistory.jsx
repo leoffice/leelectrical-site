@@ -11,6 +11,8 @@ import {
 } from "../lib/customerTransactions.js";
 import { serviceAddressKey, serviceAddressesForJobs } from "../lib/customerHierarchy.js";
 
+const TXN_PAGE = 48;
+
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "open", label: "Open" },
@@ -38,7 +40,7 @@ function countKinds(rows) {
   }
   return {
     all: rows.length,
-    open: open + payments, // open filter includes payments
+    open, // Open is unpaid invoices only
     invoices,
     payments,
     estimates,
@@ -269,6 +271,7 @@ export default function CustomerTransactionHistory({
   const [filter, setFilter] = useState(defaultFilter || "all");
   const [sort, setSort] = useState("new");
   const [showLegacyWeb, setShowLegacyWeb] = useState(!hideLegacyWebDefault);
+  const [shown, setShown] = useState(TXN_PAGE);
 
   // Build full list once per jobs/sort — filter tabs are free after that.
   const allRows = useMemo(
@@ -292,11 +295,9 @@ export default function CustomerTransactionHistory({
   }, [scopedRows, jobs]);
   const rows = useMemo(() => {
     if (filter === "open") {
-      return scopedRows.filter((r) => {
-        if (r.kind === "payment") return true;
-        if (r.kind === "invoice") return txnRowDisplay(r).isOpen;
-        return false;
-      });
+      return scopedRows.filter(
+        (r) => r.kind === "invoice" && !r.legacyWeb && txnRowDisplay(r).isOpen
+      );
     }
     if (filter === "all") return scopedRows;
     if (filter === "invoices") {
@@ -307,7 +308,9 @@ export default function CustomerTransactionHistory({
         return ao - bo;
       });
     }
-    if (filter === "payments") return scopedRows.filter((r) => r.kind === "payment");
+    if (filter === "payments") {
+      return scopedRows.filter((r) => r.kind === "payment" && !r.legacyWeb);
+    }
     if (filter === "estimates") return scopedRows.filter((r) => r.kind === "estimate");
     if (filter === "jobs") {
       // Real service addresses from jobs — not activity rows (Levi 2026-08-05).
@@ -403,7 +406,10 @@ export default function CustomerTransactionHistory({
                     : "bg-slate-50 text-slate-500 border-slate-200")
                 }
                 data-testid={"cust-txn-filter-" + f.id}
-                onClick={() => setFilter(f.id)}
+                onClick={() => {
+                  setFilter(f.id);
+                  setShown(TXN_PAGE);
+                }}
               >
                 {f.label}
                 {n > 0 ? <span className="opacity-70"> {n}</span> : null}
@@ -476,7 +482,7 @@ export default function CustomerTransactionHistory({
           </div>
         ) : (
           <div className="space-y-1.5" data-testid="customer-txn-list">
-            {rows.map((row) => {
+            {rows.slice(0, shown).map((row) => {
               const testId =
                 row.kind === "invoice"
                   ? "cust-txn-inv-" + row.docNo
@@ -495,6 +501,16 @@ export default function CustomerTransactionHistory({
                 />
               );
             })}
+            {rows.length > shown ? (
+              <button
+                type="button"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"
+                data-testid="cust-txn-show-more"
+                onClick={() => setShown((n) => n + TXN_PAGE)}
+              >
+                Show more ({rows.length - shown} left)
+              </button>
+            ) : null}
           </div>
         )}
       </div>

@@ -12,7 +12,7 @@
 // tenant whose config has every module on and `internal: true`. Its values
 // live in LE_TENANT_SEED below.
 
-import { DEFAULT_PROFILE, mergeProfile } from "./tenantProfile.js";
+import { DEFAULT_PROFILE, LE_PROFILE, mergeProfile } from "./tenantProfile.js";
 import { resolveProductBrand } from "../../../shared/productBrand.mjs";
 
 /** Plan tiers, cheapest first. `crewAddon` is orthogonal — see resolveModules. */
@@ -113,7 +113,12 @@ export const DEFAULT_BRANDING = {
 
 /**
  * A fresh tenant: Free tier, nothing internal, no agencies until they pick a
- * region. Provisioning (Batch 3) overlays company name / logo / presets.
+ * region. Provisioning overlays company name / logo / presets.
+ *
+ * White-label starter (Levi 2026-10-12): customers, product items, calendar,
+ * reminders, history, company stats. Permits stay off. Reports is on so the
+ * Company tab is real numbers, not an empty locked page. QuickBooks / crew /
+ * requisitions stay off until the tenant connects them.
  */
 export const DEFAULT_TENANT_CONFIG = {
   tenantId: "",
@@ -121,7 +126,7 @@ export const DEFAULT_TENANT_CONFIG = {
   plan: { tier: "free", crewAddon: false },
   branding: { ...DEFAULT_BRANDING },
   // Sparse overrides on top of the tier defaults. Absent key = use the tier.
-  moduleOverrides: {},
+  moduleOverrides: { reports: true },
   agencies: [],
   profile: { ...DEFAULT_PROFILE },
 };
@@ -146,7 +151,7 @@ export const LE_TENANT_SEED = {
   // internal:true also forces every PLAN_MODULES key on for LE; these document intent.
   moduleOverrides: { permits: true, conedApplications: true },
   agencies: NYC_AGENCY_PRESETS.map((a) => ({ ...a })),
-  profile: { ...DEFAULT_PROFILE },
+  profile: { ...LE_PROFILE },
 };
 
 /** Which tenant this build defaults to when the server has no record yet. */

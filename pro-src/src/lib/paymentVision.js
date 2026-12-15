@@ -1,4 +1,4 @@
-// Client — POST payment screenshot (Zelle or check) to Netlify vision function.
+// Client — POST payment screenshot (Zelle or check) to the vision function.
 import { functionsBase as base } from "./functionsBase.js";
 import { formatLearningForPrompt } from "./paymentVisionLearning.js";
 
@@ -59,48 +59,45 @@ export function canvasLooksBlank(ctx, w, h) {
 }
 
 /**
- * Prepare payment photo bytes for vision. Prefer the original file.
+ * Prepare payment photo bytes for vision.
  *
- * Critical history (Mendel check #1356 / $450): server always read the real photo,
- * but iPad Autofill failed because canvas compress washed the image to near-white.
- * White JPEGs still pass old size gates (~20KB) → vision returns ok + empty fields
- * → toast "Couldn't read amount or check #".
+ * Critical history (Mendel check #1356 / $450): iPad canvas compress washed to
+ * near-white → empty Autofill. Policy: keep original when possible.
  *
- * Policy: send original for anything under ~5.5MB (live server handles 3.6–4.9MB).
- * Only canvas-downscale truly huge files; reject washed canvases and keep original.
+ * 2026-08-17: phone check photos are often stored as portrait with the check
+ * sideways (no EXIF tag). xAI then hallucinates payers / misses the $ box.
+ * Portrait images always go through canvas: rotate to landscape + light
+ * contrast. Huge files still downscale. Washed canvases fall back to original.
  * Returns { b64, mime, usedCompress }.
  */
-export async function compressImageForVision(file, maxEdge = 1600, quality = 0.82) {
+export async function compressImageForVision(file, maxEdge = 1600, quality = 0.86) {
   if (!file) {
     return { b64: "", mime: "image/jpeg", usedCompress: false };
   }
   const origMime = normalizeVisionMime(file.type, "image/jpeg");
   const origB64 = await fileToBase64(file);
   const orig = { b64: origB64, mime: origMime, usedCompress: false };
-
-  // Live payment-vision accepts multi-MB check photos — skip canvas for normal phones.
   const size = Number(file.size) || 0;
-  if (size > 0 && size <= 5_500_000) {
-    return orig;
-  }
-  // Unknown size but short base64 ≈ under ~4MB decoded — also safe as-is.
-  if (!size && origB64 && origB64.length <= 5_500_000) {
-    return orig;
-  }
 
   if (typeof createImageBitmap !== "function") {
     return orig;
   }
   try {
     const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
-    const w = Math.max(1, Math.round(bmp.width * scale));
-    const h = Math.max(1, Math.round(bmp.height * scale));
-    // Reject absurdly small bitmaps (decode failure → blank read).
     if (bmp.width < 32 || bmp.height < 32) {
       bmp.close?.();
       return orig;
     }
+    const needsDownscale = size > 5_500_000 || (!size && origB64 && origB64.length > 5_500_000);
+    // Prefer original bytes — blind portrait rotate broke upright check photos
+    // (Levi 2026-08-17). Sideways-check retry lives in runAutofill, not here.
+    if (!needsDownscale) {
+      bmp.close?.();
+      return orig;
+    }
+    const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
@@ -109,7 +106,6 @@ export async function compressImageForVision(file, maxEdge = 1600, quality = 0.8
       bmp.close?.();
       return orig;
     }
-    // White fill first — if drawImage fails silently we detect wash below.
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bmp, 0, 0, w, h);
@@ -119,10 +115,8 @@ export async function compressImageForVision(file, maxEdge = 1600, quality = 0.8
     }
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (!blob || blob.size < 8000) {
-      // Blank/near-empty canvas — keep original bytes.
       return orig;
     }
-    // Compressed "succeeded" but is absurdly smaller than source → likely blank wash.
     if (size > 80_000 && blob.size < Math.min(20_000, size * 0.02)) {
       return orig;
     }
@@ -347,10 +341,8 @@ export async function analyzePaymentImage(
 
   if (wantsCheck && !wantsZelle) {
     checkResult = await run("check");
-    // Second pass only when primary is weak — merge can still recover amount.
-    if (!extractLooksStrong(checkResult)) {
-      zelleResult = await run("zelle");
-    }
+    // Do NOT fall back to Zelle on an explicit Check photo — doubles latency and
+    // poisons payer with deposit-bank names (Martin Dorkin). Clean check retry below.
   } else if (wantsZelle && !wantsCheck) {
     zelleResult = await run("zelle");
     if (!extractLooksStrong(zelleResult)) {

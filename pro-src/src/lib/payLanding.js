@@ -50,7 +50,7 @@ export function compactPayLines(job) {
     .map((ln) => ({
       itemName: String(ln.itemName || ln.item || "").trim(),
       description: String(ln.description || ln.itemName || ln.item || "").trim(),
-      qty: parseAmount(ln.qty) || 1,
+      qty: ln.qty == null || ln.qty === "" ? 1 : parseAmount(ln.qty),
       unitPrice: parseAmount(ln.unitPrice || ln.rate) || parseAmount(ln.amount),
     }))
     .slice(0, 80);
@@ -108,13 +108,14 @@ export function buildPayLandingPayload({
   const payload = {
     j: (job?.id || "").trim(),
     i: invoiceNo,
-    a: linkAmt,
+    a: due <= 0.009 && paid > 0.009 ? 0 : linkAmt,
     fe: includeFee ? 1 : 0,
     c: (job?.customer || "").trim(),
     w: workDescriptionForPay(job),
     t: total > 0 ? fmt$(total) : job?.amount || "",
-    d: due > 0 ? fmt$(due) : "",
+    d: due > 0.009 ? fmt$(due) : paid > 0.009 ? "Paid in full" : "",
     p: paid > 0 ? fmt$(paid) : "",
+    pd: due <= 0.009 && paid > 0.009 ? 1 : 0,
     ps: pays.map((pay) => ({
       a: fmt$(parseAmount(pay.amount)),
       m: (pay.method || "").trim(),
@@ -206,7 +207,19 @@ export async function buildShortPayLandingUrl(opts) {
 }
 
 /** Payload fields the server refreshes from the live invoice (money + content). */
-const LIVE_REFRESH_FIELDS = ["a", "t", "d", "p", "ps", "as", "w", "lines", "ba", "sa", "z", "c", "rf"];
+const LIVE_REFRESH_FIELDS = ["a", "t", "d", "p", "pd", "ps", "as", "w", "lines", "ba", "sa", "z", "c", "rf"];
+
+/** True when the public pay page must not take another charge. */
+export function payLandingAlreadyPaid(data) {
+  if (!data || typeof data !== "object") return false;
+  if (data.pd === 1 || data.pd === true) return true;
+  const dueStr = String(data.d || "").toLowerCase();
+  if (dueStr.includes("paid in full")) return true;
+  const due = parseAmount(data.d);
+  const paid = parseAmount(data.p);
+  const amt = parseAmount(data.a);
+  return paid > 0.009 && due <= 0.01 && amt <= 0.01;
+}
 
 /**
  * Legacy long-token links carry a frozen snapshot in the URL itself. Ask the
@@ -252,7 +265,47 @@ export async function resolvePayLandingToken(token) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok || !data.payload) return null;
+  pingPayLandingView(t, data.payload);
   return data.payload;
+}
+
+/** Tell History the customer opened this invoice/estimate (best-effort). */
+export function pingPayLandingView(token, payload) {
+  const t = String(token || "").trim();
+  if (!isShortPayCode(t)) return;
+  const kind =
+    payload && (payload.k === "e" || payload.kind === "estimate") ? "estimate" : "invoice";
+  const body = JSON.stringify({
+    op: "view",
+    code: t,
+    kind,
+    docNo: String(payload?.i || payload?.en || "").trim(),
+    customer: String(payload?.c || "").trim(),
+    jobId: String(payload?.j || "").trim(),
+  });
+  const url = `${functionsBase()}/pay-link`;
+  try {
+    if (typeof fetch === "function") {
+      fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        keepalive: true,
+      }).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    fetch("/app/pro/assets/le-outside-view", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* ignore */
+  }
 }
 
 /** PDF store URL — invoices use inv-*, estimates use est-*. */

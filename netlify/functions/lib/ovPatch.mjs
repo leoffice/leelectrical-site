@@ -32,6 +32,106 @@ export function deepMerge(base, patch) {
   return out;
 }
 
+// Open pages POST/PATCH a stale job and wipe invoice numbers, deposit
+// invoices, letters, and payments (Levi 2026-10-08 Malka D-201987 / 251860).
+// Empty never overwrites a filled money field. A missing job in an old
+// full-ov POST is restored when the stored row has an invoice/estimate.
+export const FILLED_WINS_KEYS = [
+  "invoiceNo",
+  "estimateNo",
+  "linkedInvoiceNo",
+  "linkedInvoiceJobId",
+  "linkedEstimateJobId",
+  "qboInvoiceId",
+  "qboEstimateId",
+  "invoiceDate",
+  "invoiceLines",
+  "estimateLines",
+  "payments",
+  "attachments",
+  "letterDrafts",
+  "invoiceProgressBilling",
+  "depositPct",
+  "depositShownInLePro",
+  "openBalance",
+  "amount",
+  "contractAmount",
+];
+
+export function isEmptyFilledWinsValue(v) {
+  if (v == null) return true;
+  if (typeof v === "string" && !String(v).trim()) return true;
+  if (Array.isArray(v) && v.length === 0) return true;
+  return false;
+}
+
+function jobHasMoney(job) {
+  if (!isPlainObject(job)) return false;
+  if (String(job.invoiceNo || "").trim()) return true;
+  if (String(job.estimateNo || "").trim()) return true;
+  if (Array.isArray(job.invoiceLines) && job.invoiceLines.length) return true;
+  if (Array.isArray(job.payments) && job.payments.length) return true;
+  if (Array.isArray(job.attachments) && job.attachments.length) return true;
+  return false;
+}
+
+function savedAtMs(job) {
+  if (!isPlainObject(job)) return 0;
+  const n = Number(job._savedAt);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Incoming job wins on edits; stored filled money fields win over empty.
+ *  A whole-book write must not roll a later save backward (Levi 2026-10-21).
+ */
+export function filledWinsJob(stored, incoming) {
+  if (!isPlainObject(incoming)) return incoming;
+  if (!isPlainObject(stored)) return clone(incoming);
+  const sAt = savedAtMs(stored);
+  const iAt = savedAtMs(incoming);
+  if (sAt && (!iAt || sAt > iAt)) return clone(stored);
+  const out = clone(incoming);
+  for (const k of FILLED_WINS_KEYS) {
+    if (!isEmptyFilledWinsValue(stored[k]) && isEmptyFilledWinsValue(out[k])) {
+      out[k] = clone(stored[k]);
+    }
+  }
+  return out;
+}
+
+/** Drop empty money keys from a PATCH so deepMerge cannot blank them. */
+export function dropEmptyFilledWinsPatch(stored, patch) {
+  if (!isPlainObject(patch)) return patch;
+  const out = { ...patch };
+  const prev = isPlainObject(stored) ? stored : {};
+  for (const k of FILLED_WINS_KEYS) {
+    if (!isEmptyFilledWinsValue(prev[k]) && isEmptyFilledWinsValue(out[k])) {
+      delete out[k];
+    }
+  }
+  return out;
+}
+
+export function mergeOverlayFilledWins(storedOv, incomingOv) {
+  const stored = isPlainObject(storedOv) ? storedOv : {};
+  const incoming = isPlainObject(incomingOv) ? incomingOv : {};
+  const out = {};
+  for (const id of Object.keys(incoming)) {
+    const s = stored[id];
+    const i = incoming[id];
+    out[id] = isPlainObject(s) && isPlainObject(i) ? filledWinsJob(s, i) : clone(i);
+  }
+  for (const id of Object.keys(stored)) {
+    if (Object.prototype.hasOwnProperty.call(out, id)) continue;
+    if (String(id).charAt(0) === "_") {
+      out[id] = clone(stored[id]);
+      continue;
+    }
+    if (jobHasMoney(stored[id]) || savedAtMs(stored[id])) out[id] = clone(stored[id]);
+  }
+  return out;
+}
+
 // Mirrors pro-src/src/lib/auditTrail.js AUDIT_LOG_CAP. The stored audit log
 // was append-only with no live trim (2,681 entries = 2.94 MB of the 4.49 MB
 // state blob as of 2026-08-11) — this applies the cap on every write so the

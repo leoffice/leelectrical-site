@@ -62,7 +62,9 @@ describe("permitCache + notice-only renew", () => {
       permitNo: "B01126007-L1-EL",
       address: "40 Hampton Pl",
     });
-    expect(inv).toMatch(/^LE-/);
+    expect(Number(inv)).toBeGreaterThanOrEqual(260701);
+    expect(inv).not.toMatch(/^LE-/);
+    expect(inv).not.toMatch(/^2019/);
     const reserved = listReservedPlaceholderInvoices();
     expect(reserved.some((r) => r.invoiceNo === inv && !r.materialized)).toBe(true);
     markPlaceholderMaterialized(inv);

@@ -1,10 +1,10 @@
 // Client helpers for statement email draft (subject/body) — mirrors sendDocConfirm.
-import { activeTenantConfig, productName } from "./tenantBranding.js";
+import { activeTenantConfig, productName, tenantShortName } from "./tenantBranding.js";
 import { docEmailGreetingName } from "./sendDocConfirm.js";
 import { statementFilename } from "./statementDoc.js";
 
 const s = (v) => (v == null ? "" : String(v).trim());
-const brand = () => activeTenantConfig().profile?.shortName || productName() || "LE Electrical";
+const brand = () => tenantShortName() || productName() || "";
 
 export function defaultStatementEmailSubject(model) {
   const name = s(model?.customerName) || "customer";

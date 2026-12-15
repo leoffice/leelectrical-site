@@ -33,6 +33,8 @@ describe("applyCompanyProfileToActiveConfig", () => {
       license: "TX MPL #45521",
       zelleInstructions: "Zelle: Send payment to office@aceplumbing.example.",
     });
+    expect(() => tenantCompany(null)).not.toThrow();
+    expect(tenantCompany(null).name).toBeTruthy();
     const c = tenantCompany();
     expect(c.name).toBe("Ace Plumbing Co.");
     expect(c.email).toBe("office@aceplumbing.example");

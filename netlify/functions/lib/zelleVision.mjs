@@ -55,14 +55,17 @@ export function normalizeExtracted(raw) {
 
 export function textFromResponsesBody(body) {
   if (!body || typeof body !== "object") return "";
-  if (typeof body.output_text === "string") return body.output_text;
+  if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text;
   const out = body.output;
   if (Array.isArray(out)) {
     const bits = [];
     for (const item of out) {
+      // Skip reasoning/summary blocks — they are not the JSON answer.
+      if (item?.type === "reasoning") continue;
       if (typeof item?.text === "string") bits.push(item.text);
       if (Array.isArray(item?.content)) {
         for (const c of item.content) {
+          if (c?.type === "summary_text") continue;
           if (typeof c?.text === "string") bits.push(c.text);
         }
       }

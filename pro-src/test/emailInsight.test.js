@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseEmailInsight,
   matchJobForInsight,
@@ -62,6 +62,14 @@ const DOB_CITY_BODY = `The Department of Buildings has scheduled an Electrical I
 If there is an immediate need to cancel this scheduled inspection, log into DOB NOW: Inspections.`;
 
 describe("emailInsight", () => {
+  beforeEach(() => {
+    // Keep sample Con Ed dates (Aug 2026) scheduleable regardless of wall clock.
+    vi.setSystemTime(new Date("2026-07-20T10:00:00"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("detects Energy Services and City DOB senders", () => {
     expect(isEnergyServicesEmail("noreply@energy-services.com", "Appointment", "")).toBe(true);
     expect(isEnergyServicesEmail("alerts@coned.com", "Inspection", "")).toBe(true);
@@ -326,7 +334,8 @@ You may receive phone calls about your upcoming service appointment.`;
     const enriched = enrichInsight(insight, jobs);
     expect(enriched.jobId).toBe("J-99");
     expect(enriched.jobMatchScore).toBeGreaterThan(0.8);
-    expect(enriched.lead).toMatch(/existing job/i);
+    expect(enriched.lead).toMatch(/Jane/i);
+    expect(enriched.lead).toMatch(/confirm or Change|Change if wrong/i);
     expect(enriched.proposedActions.some((a) => a.key === "calendar")).toBe(true);
     expect(enriched.proposedActions.some((a) => a.key === "paperwork_inspection")).toBe(true);
     // Strong match still waits for Approve before creating a calendar event.
@@ -338,13 +347,152 @@ You may receive phone calls about your upcoming service appointment.`;
     const job = { id: "J-1", customer: "Jane", email: "j@x.com" };
     const actions = buildProposedActions(insight, job);
     expect(actions.find((a) => a.key === "remind_1d")).toBeTruthy();
-    expect(actions.find((a) => a.key === "guest_email")).toBeTruthy();
+    const guest = actions.find((a) => a.key === "guest_email");
+    expect(guest).toBeTruthy();
+    expect(guest.defaultOn).toBe(false);
+    expect(guest.surface).toBe(true);
+    expect(guest.label).toMatch(/Invite Jane/i);
+    // No double guest messaging / dead location checkbox.
+    expect(actions.find((a) => a.key === "guest_customer")).toBeFalsy();
+    expect(actions.find((a) => a.key === "calendar_location")).toBeFalsy();
   });
 
   it("matchJobForInsight returns null when no good match", () => {
     const insight = { address: "123 Nowhere Lane" };
     const hit = matchJobForInsight(insight, [{ id: "J-1", address: "999 Other Rd" }]);
     expect(hit.jobId).toBeNull();
+  });
+
+  it("three-point verify prefers Goodness (case + email) over Lamp Lighter same street", () => {
+    const insight = parseEmailInsight({
+      from: "CPMS.noreply@coned.com",
+      to: '"Goodness and kindness" <Goodnessandkindnessinc@gmail.com>',
+      subject: "Final Inspection Scheduled — MC-941580",
+      body: `Service Address: 1337 PRESIDENT ST, BROOKLYN, NY 11213
+Case Number: MC-941580
+Your Final Inspection is scheduled for August 31, 2026 at 10:30 AM.`,
+      messageId: "msg-goodness-mc",
+    });
+    const jobs = [
+      {
+        id: "qbo-14711",
+        customer: "Lamp Lighter",
+        serviceAddress: "1337 President St, Brooklyn, NY 11213",
+        email: "lamplighter@example.com",
+        paid: true,
+      },
+      {
+        id: "qbo-est-201963",
+        customer: "Goodness and kindness",
+        businessName: "Goodness and kindness",
+        serviceAddress: "1337 PRESIDENT ST, BROOKLYN, NY 11213",
+        email: "Goodnessandkindnessinc@gmail.com",
+        conedCaseNumber: "MC-941580",
+        estimateNo: "201963",
+        paid: false,
+      },
+    ];
+    const hit = matchJobForInsight(insight, jobs);
+    expect(hit.jobId).toBe("qbo-est-201963");
+    expect(hit.points).toBeGreaterThanOrEqual(2);
+    expect(hit.evidence?.document).toBe(true);
+    expect(hit.evidence?.identity).toBe(true);
+  });
+
+  it("rejects wrong customer when address matches but addressee name/email disagree", () => {
+    const insight = parseEmailInsight({
+      from: "CPMS.noreply@coned.com",
+      to: '"Goodness and kindness" <Goodnessandkindnessinc@gmail.com>',
+      subject: "Final Inspection Scheduled — MC-941580",
+      body: `Service Address: 1337 PRESIDENT ST, BROOKLYN, NY 11213
+Case Number: MC-941580
+Your Final Inspection is scheduled for August 31, 2026 at 10:30 AM.`,
+      messageId: "msg-lamp-reject",
+    });
+    // Only Lamp Lighter at the street — no case # / no matching email on the job.
+    const hit = matchJobForInsight(insight, [
+      {
+        id: "qbo-14711",
+        customer: "Lamp Lighter",
+        serviceAddress: "1337 President St, Brooklyn, NY 11213",
+        email: "lamplighter@example.com",
+        paid: true,
+      },
+    ]);
+    expect(hit.jobId).toBeNull();
+    expect(hit.identityConflict || hit.points <= 1).toBe(true);
+    expect(hit.evidence?.identity).toBe(false);
+    expect(hit.evidence?.document).toBe(false);
+  });
+
+  it("enrichInsight rematches stale wrong jobId (not locked)", () => {
+    const jobs = [
+      {
+        id: "qbo-14711",
+        customer: "Lamp Lighter",
+        serviceAddress: "1337 President St, Brooklyn, NY 11213",
+        email: "lamplighter@example.com",
+      },
+      {
+        id: "qbo-est-201963",
+        customer: "Goodness and kindness",
+        businessName: "Goodness and kindness",
+        serviceAddress: "1337 PRESIDENT ST, BROOKLYN, NY 11213",
+        email: "Goodnessandkindnessinc@gmail.com",
+        conedCaseNumber: "MC-941580",
+        estimateNo: "201963",
+      },
+    ];
+    const enriched = enrichInsight(
+      {
+        status: "pending",
+        outcome: "scheduled",
+        appointmentType: "inspection",
+        address: "1337 PRESIDENT ST, BROOKLYN, NY 11213",
+        dateTime: "2026-08-31T10:30",
+        jobId: "qbo-14711", // stale Lamp Lighter
+        conedCaseNumber: "MC-941580",
+        source: {
+          subject: "Final Inspection Scheduled — MC-941580",
+          from: "CPMS.noreply@coned.com",
+          to: '"Goodness and kindness" <Goodnessandkindnessinc@gmail.com>',
+        },
+        emailSnippet: "Case Number: MC-941580 Final Inspection 1337 PRESIDENT ST",
+        customerNameHints: ["Goodness and kindness"],
+        recipientEmails: ["goodnessandkindnessinc@gmail.com"],
+      },
+      jobs
+    );
+    expect(enriched.jobId).toBe("qbo-est-201963");
+    expect(enriched.matchPoints).toBeGreaterThanOrEqual(2);
+  });
+
+  it("enrichInsight respects jobIdLocked customer pick", () => {
+    const jobs = [
+      { id: "lamp", customer: "Lamp Lighter", serviceAddress: "1337 President St" },
+      {
+        id: "good",
+        customer: "Goodness and kindness",
+        serviceAddress: "1337 PRESIDENT ST",
+        email: "goodness@x.com",
+        conedCaseNumber: "MC-941580",
+      },
+    ];
+    const locked = enrichInsight(
+      {
+        status: "pending",
+        outcome: "scheduled",
+        appointmentType: "inspection",
+        address: "1337 PRESIDENT ST",
+        dateTime: "2026-08-31T10:30",
+        jobId: "lamp",
+        jobIdLocked: true,
+        source: { subject: "MC-941580 Final", from: "coned.com", to: "goodness@x.com" },
+        emailSnippet: "MC-941580 Final Inspection",
+      },
+      jobs
+    );
+    expect(locked.jobId).toBe("lamp");
   });
 
   it("never auto-creates calendar appointments — new sets need Approve (Levi 2026-07-22)", () => {
@@ -736,8 +884,9 @@ for 503 Schenectady Avenue on August 15, 2026 at 11:15 AM.`;
     const selected = ensureInspectionSelections(insight, job, new Set(["calendar"]));
     expect(selected.has("remind_1h")).toBe(true);
     expect(selected.has("remind_1d")).toBe(true);
-    expect(selected.has("guest_email")).toBe(true);
-    const payload = buildCalendarPayload(insight, job, selected);
+    expect(selected.has("guest_email")).toBe(false);
+    const withGuest = ensureInspectionSelections(insight, job, new Set(["calendar", "guest_email"]));
+    const payload = buildCalendarPayload(insight, job, withGuest);
     expect(payload.end).toBe("2026-08-15T12:00");
     expect(payload.durationMinutes).toBe(60);
     expect(payload.summary).toMatch(/11:00 AM|11:00/);
@@ -752,6 +901,9 @@ for 503 Schenectady Avenue on August 15, 2026 at 11:15 AM.`;
     expect(payload.description).toMatch(/11:15/);
     expect(payload.description).toMatch(/inspection|Con Edison|Energy/i);
     expect(payload.colorId).toBe("11");
+    const noGuestPayload = buildCalendarPayload(insight, job, selected);
+    expect(noGuestPayload.guests).toEqual([]);
+    expect(noGuestPayload.notifyCustomer).toBe(false);
   });
 
   it("buildCalendarPayload marks meter_installation RED (Winthrop) with colorId 11", () => {

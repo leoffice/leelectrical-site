@@ -402,3 +402,54 @@ describe("readyToGoTodo fires the skill on Levi's tap", () => {
     expect(enqueued[0].payload.autoSubmit).toBe(false);
   });
 });
+
+describe("Form A account number on the customer link", () => {
+  it("puts the meter account on the link and keeps the wizard prior account number", () => {
+    const link = buildApplyLink({
+      token: "tok",
+      jobId: "qbo-251762",
+      prefill: {
+        customer: "Gilad Baazel",
+        serviceStreet: "1783 Bedford Ave",
+        serviceZip: "11225",
+        email: "Mispar1llc@gmail.com",
+        priorAccountNumber: "#012699282",
+      },
+      meters: [
+        { name: "PLP", unit: "PLP", account: "012699282" },
+        { name: "2R", unit: "2R", account: "014208692" },
+      ],
+    });
+    const payload = decodeHash(link);
+    expect(payload.customer).toBe("Gilad Baazel");
+    expect(payload.priorAccountNumber).toBe("012699282");
+    expect(payload.meters[0].account).toBe("012699282");
+    expect(payload.meters[1].account).toBe("014208692");
+    expect(payload.meters[0].name).toBe("PLP");
+  });
+
+  it("maps a submitted account number onto priorAccountNumber, not the bill name", () => {
+    const mapped = mapIntakeAnswersToConed({
+      ...INTAKE_ANSWERS,
+      accountName: "Gilad Baazel",
+      priorAccountNumber: "012699282",
+    });
+    expect(mapped.accountName).toBe("Gilad Baazel");
+    expect(mapped.priorAccountNumber).toBe("012699282");
+    expect(mapped.accountName).not.toBe("012699282");
+  });
+});
+
+describe("customer submit confirmation", () => {
+  it("attaches the signed PDF on the customer email and still emails office", () => {
+    const src = readFileSync(resolve(__dirname, "../../netlify/functions/coned-intake.mjs"), "utf8");
+    const office = src.indexOf('copy: "office-intake"');
+    const customer = src.indexOf('copy: "customer-intake"');
+    expect(office).toBeGreaterThan(0);
+    expect(customer).toBeGreaterThan(office);
+    const block = src.slice(Math.max(0, customer - 900), customer);
+    expect(block).toMatch(/pdfB64/);
+    expect(block).toMatch(/filename/);
+    expect(src).toMatch(/customerEmailed/);
+  });
+});

@@ -27,6 +27,7 @@ import { useNavigate } from "react-router-dom";
 import { useStore } from "../state/store.jsx";
 import { useTenantConfig } from "../state/tenant.jsx";
 import { isModuleEnabled } from "../lib/tenantConfig.js";
+import { tenantShortName } from "../lib/tenantBranding.js";
 import { buildPermitBoard, isActionNeeded } from "../lib/permitsBoard.js";
 import { computePermitBackfill, applyPermitBackfill } from "../lib/permitBackfill.js";
 import MeterApplicationField from "../modules/permits/MeterApplicationField.jsx";
@@ -2196,7 +2197,7 @@ export default function Permits() {
           `We reviewed the Con Edison inquiry results for ${addr || "your project"}${inqId ? ` (${inqId})` : ""}.\n\n` +
           `Please complete any items Con Ed asked for on your side, then reply to this email when you're done so we can continue.\n\n` +
           `If anything is unclear, reply here and we'll walk you through it.\n\n` +
-          `Thank you,\nLE Electrical`;
+          `Thank you,\n${tenantShortName(config) || "the office"}`;
         // Open system mail if we have an address; always mark step ready to complete after open
         if (email && typeof window !== "undefined") {
           const href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
@@ -2262,7 +2263,7 @@ export default function Permits() {
           `Hi ${name},\n\n` +
           `Con Edison is asking for the service deposit for ${addr || "your project"}. ` +
           `Please pay it in their portal when you can, then email us confirmation so we can request inspection.\n\n` +
-          `Thank you,\nLE Electrical`;
+          `Thank you,\n${tenantShortName(config) || "the office"}`;
         if (email && typeof window !== "undefined") {
           window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
         }

@@ -215,6 +215,7 @@ describe("calendar link state", () => {
   });
 
   it("mergePendingCalendarEvents drops optimistic pending when real event already pulled", () => {
+    const now = new Date("2026-07-10T12:00:00");
     const prev = [
       { id: "ev-orig", summary: "Meeting with Jose", start: "2026-07-10T09:00" },
       { id: "pending-1", summary: "Meeting with Jose", start: "2026-07-17T09:00", description: "dup" },
@@ -223,15 +224,27 @@ describe("calendar link state", () => {
       { id: "ev-orig", summary: "Meeting with Jose", start: "2026-07-10T09:00" },
       { id: "gcal-real", summary: "Meeting with Jose", start: "2026-07-17T09:00", description: "dup" },
     ];
-    const merged = mergePendingCalendarEvents(prev, pulled);
+    const merged = mergePendingCalendarEvents(prev, pulled, now);
     expect(merged.map((e) => e.id).sort()).toEqual(["ev-orig", "gcal-real"]);
   });
 
   it("mergePendingCalendarEvents keeps pending until a real match arrives", () => {
+    const now = new Date("2026-07-10T12:00:00");
     const prev = [{ id: "pending-2", summary: "New visit", start: "2026-07-20T11:00" }];
     const pulled = [{ id: "other", summary: "Other", start: "2026-07-20T11:00" }];
-    const merged = mergePendingCalendarEvents(prev, pulled);
+    const merged = mergePendingCalendarEvents(prev, pulled, now);
     expect(merged.map((e) => e.id).sort()).toEqual(["other", "pending-2"]);
+  });
+
+  it("mergePendingCalendarEvents drops stale pending drafts that never synced", () => {
+    const now = new Date("2026-08-25T12:00:00");
+    const oldTs = now.getTime() - 7 * 60 * 60 * 1000;
+    const prev = [
+      { id: "pending-" + oldTs, summary: "Inspection", start: "2026-08-27T08:00", location: "2801 Emmons" },
+      { id: "pending-fresh", summary: "New visit", start: "2026-08-26T11:00" },
+    ];
+    const merged = mergePendingCalendarEvents(prev, [], now);
+    expect(merged.map((e) => e.id)).toEqual(["pending-fresh"]);
   });
 
   it("promotePendingCalendarEvent removes all matching pendings", () => {

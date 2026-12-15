@@ -10,6 +10,7 @@ import {
 import { suggestInvoiceForPayment } from "../lib/paymentApply.js";
 import { amountPaid, faceOpenBalance, paidPct } from "../lib/customers.js";
 import { fmt$ } from "../lib/format.js";
+import { serviceAddressDisplay } from "../lib/customerSync.js";
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -196,8 +197,11 @@ export default function JobTransactionHistory({
   customerJobs,
   onOpenFull,
   onOpenRow,
+  /** Parent Job Info line owns All/Invoices/Estimates/Addresses — hide inner tabs. */
+  tab,
 }) {
   const [filter, setFilter] = useState("all");
+  const active = tab || filter;
   // Suggest across the customer; still only SHOW this job's rows.
   const suggestJobs = useMemo(() => {
     if (Array.isArray(customerJobs) && customerJobs.length) return customerJobs;
@@ -219,12 +223,12 @@ export default function JobTransactionHistory({
   }, [jobs, suggestJobs]);
   const counts = useMemo(() => countKinds(allRows), [allRows]);
   const rows = useMemo(() => {
-    if (filter === "all") return allRows;
-    if (filter === "invoices") return allRows.filter((r) => r.kind === "invoice");
-    if (filter === "payments") return allRows.filter((r) => r.kind === "payment");
-    if (filter === "estimates") return allRows.filter((r) => r.kind === "estimate");
+    if (active === "all") return allRows;
+    if (active === "invoices") return allRows.filter((r) => r.kind === "invoice");
+    if (active === "payments") return allRows.filter((r) => r.kind === "payment");
+    if (active === "estimates") return allRows.filter((r) => r.kind === "estimate");
     return allRows;
-  }, [allRows, filter]);
+  }, [allRows, active]);
   const paid = amountPaid(job);
   // Job face open — provisional renews still show fee, not "Paid"
   const due = faceOpenBalance(job);
@@ -252,17 +256,18 @@ export default function JobTransactionHistory({
         </div>
       </div>
 
+      {tab ? null : (
       <div className="flex flex-wrap items-center gap-1.5" data-testid="job-txn-filters">
         {FILTERS.map((f) => {
           const n = counts[f.id] ?? 0;
-          const active = filter === f.id;
+          const on = active === f.id;
           return (
             <button
               key={f.id}
               type="button"
               className={
                 "rounded-lg border px-2 py-1 text-[10px] font-bold transition-colors " +
-                (active
+                (on
                   ? "bg-brand-soft text-brand border-brand/30"
                   : "bg-slate-50 text-slate-500 border-slate-200")
               }
@@ -275,8 +280,39 @@ export default function JobTransactionHistory({
           );
         })}
       </div>
+      )}
 
-      {!rows.length ? (
+      {active === "addresses" ? (
+        <div className="space-y-2" data-testid="job-txn-addresses">
+          {(() => {
+            const here = String(serviceAddressDisplay(job) || "").trim().toLowerCase();
+            const list = (suggestJobs || []).filter(
+              (j) => String(serviceAddressDisplay(j) || "").trim().toLowerCase() === here
+            );
+            const addr = serviceAddressDisplay(job) || "No service address";
+            return (
+              <>
+                <div className="text-xs font-semibold text-slate-700">{addr}</div>
+                {list.map((j) => (
+                  <div key={j.id} className="flex items-center gap-1.5 text-xs text-slate-600">
+                    <span className="truncate min-w-0 flex-1">{j.title || j.invoiceNo || j.estimateNo || "Job"}</span>
+                    {j.invoiceNo ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-extrabold rounded-full bg-sky-50 text-sky-800 ring-1 ring-sky-200">
+                        Inv {j.invoiceNo}
+                      </span>
+                    ) : null}
+                    {j.estimateNo ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-50 text-amber-800 ring-1 ring-amber-200">
+                        Est {j.estimateNo}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </>
+            );
+          })()}
+        </div>
+      ) : !rows.length ? (
         <p className="text-xs text-slate-400 text-center py-2" data-testid="job-txn-empty">
           No transactions match this filter.
         </p>
