@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>LE Pro · Permits — redesign mockup</title>
+<style>
+  /* ---------- Friendly, light, LARGE type. Not heavy/bold. ---------- */
+  :root{
+    --ink:        #1f2733;   /* soft near-black, not pure black */
+    --ink-soft:   #5b6675;
+    --ink-faint:  #8a94a3;
+    --line:       #e7ebf0;
+    --bg:         #f4f6f9;
+    --card:       #ffffff;
+
+    /* status accents — calm, friendly */
+    --pending:    #7a8699;   --pending-bg:#eef1f5;
+    --submitted:  #2f6fed;   --submitted-bg:#eaf1ff;
+    --review:     #7b5cff;   --review-bg:#f0ecff;
+    --inspect:    #0f9d8f;   --inspect-bg:#e6f7f4;
+    --action:     #c9820a;   --action-bg:#fff5e2;
+    --verified:   #1f9d55;   --verified-bg:#e8f7ee;
+    --stale:      #d64545;   --stale-bg:#fdecec;
+
+    --radius: 18px;
+    --shadow: 0 1px 2px rgba(24,39,75,.04), 0 4px 14px rgba(24,39,75,.06);
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color: transparent; }
+  html,body{ margin:0; padding:0; background:var(--bg); }
+  body{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    color:var(--ink);
+    font-weight:400;                 /* light base — friendly flow */
+    font-size:17px;
+    line-height:1.45;
+    -webkit-font-smoothing: antialiased;
+    letter-spacing:.1px;
+  }
+
+  .wrap{ max-width:480px; margin:0 auto; padding:14px 14px 60px; }
+
+  /* ---------- Header ---------- */
+  .top{ display:flex; align-items:baseline; justify-content:space-between; padding:6px 4px 2px; }
+  .top h1{ font-size:24px; font-weight:600; margin:0; letter-spacing:-.2px; }
+  .top .sub{ font-size:13px; color:var(--ink-faint); font-weight:400; }
+  .sample-tag{
+    display:inline-block; margin:2px 4px 12px; font-size:12px; font-weight:500;
+    color:#8a6d1f; background:#fdf4dd; border:1px solid #f2e2b0;
+    padding:3px 10px; border-radius:999px;
+  }
+
+  /* summary counts strip */
+  .counts{ display:flex; gap:8px; margin:2px 2px 16px; }
+  .count{
+    flex:1; background:var(--card); border:1px solid var(--line); border-radius:14px;
+    padding:10px 8px; text-align:center; box-shadow:var(--shadow);
+  }
+  .count .n{ font-size:22px; font-weight:600; line-height:1; }
+  .count .l{ font-size:11.5px; color:var(--ink-faint); margin-top:4px; font-weight:400; letter-spacing:.2px; }
+  .count.alert .n{ color:var(--stale); }
+
+  /* ---------- Case card ---------- */
+  .case{
+    background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+    box-shadow:var(--shadow); margin-bottom:14px; overflow:hidden;
+    transition: box-shadow .18s ease, border-color .18s ease;
+  }
+  .case.stale{
+    border-color:#f3bcbc;
+    box-shadow:0 0 0 1px #f3bcbc, 0 6px 18px rgba(214,69,69,.14);
+    background:linear-gradient(180deg,#fff 0%, #fffafa 100%);
+  }
+
+  /* the tappable summary row */
+  .summary{
+    display:block; width:100%; text-align:left; border:0; background:transparent;
+    padding:16px 16px 14px; cursor:pointer; font:inherit; color:inherit;
+  }
+  .row1{ display:flex; align-items:flex-start; gap:12px; }
+  .addr{ flex:1; min-width:0; }
+  .addr .street{ font-size:20px; font-weight:600; letter-spacing:-.2px; line-height:1.2; }
+  .addr .meta{ font-size:14px; color:var(--ink-soft); margin-top:3px; font-weight:400; }
+  .chev{
+    flex-shrink:0; width:30px; height:30px; border-radius:50%;
+    display:flex; align-items:center; justify-content:center;
+    color:var(--ink-faint); font-size:15px; background:#f2f4f8;
+    transition: transform .22s ease; margin-top:2px;
+  }
+  .case.open .chev{ transform:rotate(90deg); }
+
+  /* stale alert banner (only on stale cards) */
+  .needs{
+    display:flex; align-items:center; gap:8px; margin-top:12px;
+    background:var(--stale-bg); color:#a5302f; border:1px solid #f3bcbc;
+    border-radius:12px; padding:9px 12px; font-size:14.5px; font-weight:500;
+  }
+  .needs .dot{ width:9px; height:9px; border-radius:50%; background:var(--stale);
+    box-shadow:0 0 0 4px rgba(214,69,69,.16); animation:pulse 1.8s infinite; }
+  @keyframes pulse{ 0%,100%{opacity:1} 50%{opacity:.45} }
+
+  /* BIG status line — where it's holding, large & clear */
+  .status{
+    display:flex; align-items:center; gap:10px; margin-top:14px;
+    padding:12px 14px; border-radius:13px; font-weight:500;
+  }
+  .status .ico{ font-size:19px; line-height:1; }
+  .status .txt{ font-size:18px; letter-spacing:-.1px; }
+  .status.pending  { background:var(--pending-bg);   color:#41505f; }
+  .status.submitted{ background:var(--submitted-bg); color:#1a4fc0; }
+  .status.review   { background:var(--review-bg);    color:#5a3fd6; }
+  .status.inspect  { background:var(--inspect-bg);   color:#0b7d72; }
+  .status.action   { background:var(--action-bg);    color:#9a6408; }
+  .status.verified { background:var(--verified-bg);  color:#177a43; }
+  .status.stale    { background:var(--stale-bg);     color:#b3373a; }
+
+  /* second line: last update + submitted application + verification */
+  .facts{ margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+  .fact{ display:flex; gap:9px; font-size:14.5px; color:var(--ink-soft); align-items:flex-start; }
+  .fact .k{ color:var(--ink-faint); min-width:96px; flex-shrink:0; font-weight:400; }
+  .fact .v{ color:var(--ink); font-weight:400; }
+  .fact .v.warn{ color:var(--stale); font-weight:500; }
+
+  /* verification pill */
+  .verify{
+    display:inline-flex; align-items:center; gap:6px; font-size:13.5px; font-weight:500;
+    padding:4px 11px; border-radius:999px; margin-top:2px; width:fit-content;
+  }
+  .verify.v-pending  { background:var(--pending-bg);  color:#5b6675; }
+  .verify.v-submitted{ background:var(--submitted-bg);color:#1a4fc0; }
+  .verify.v-verified { background:var(--verified-bg); color:#177a43; }
+  .verify .vico{ font-size:14px; }
+
+  /* ---------- Progress trail ---------- */
+  .trail{ margin-top:16px; }
+  .trail-head{ font-size:12px; letter-spacing:.6px; text-transform:uppercase; color:var(--ink-faint); font-weight:500; margin-bottom:11px; }
+  .steps{ display:flex; align-items:flex-start; }
+  .step{ flex:1; display:flex; flex-direction:column; align-items:center; position:relative; text-align:center; }
+  .step .bead{
+    width:26px; height:26px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-size:13px; font-weight:600; z-index:1; background:#eef1f5; color:var(--ink-faint);
+    border:2px solid #eef1f5;
+  }
+  .step.done .bead{ background:var(--verified); border-color:var(--verified); color:#fff; }
+  .step.current .bead{ background:#fff; border-color:var(--submitted); color:var(--submitted);
+    box-shadow:0 0 0 5px rgba(47,111,237,.14); }
+  .step.current.action .bead{ border-color:var(--action); color:var(--action); box-shadow:0 0 0 5px rgba(201,130,10,.16); }
+  .step.current.stale .bead{ border-color:var(--stale); color:var(--stale); box-shadow:0 0 0 5px rgba(214,69,69,.16); }
+  /* connector line */
+  .step::before{
+    content:""; position:absolute; top:13px; left:-50%; width:100%; height:2px; background:#e7ebf0; z-index:0;
+  }
+  .step:first-child::before{ display:none; }
+  .step.done::before, .step.current::before{ background:var(--verified); }
+  .step .cap{ font-size:11.5px; color:var(--ink-faint); margin-top:7px; line-height:1.25; font-weight:400; max-width:74px; }
+  .step.current .cap{ color:var(--ink); font-weight:500; }
+  .step.done .cap{ color:var(--ink-soft); }
+
+  /* ---------- Expanded detail ---------- */
+  .detail{
+    max-height:0; overflow:hidden; transition:max-height .28s ease;
+    border-top:1px solid transparent;
+  }
+  .case.open .detail{ max-height:1400px; border-top-color:var(--line); }
+  .detail-in{ padding:16px; }
+  .dsec{ margin-bottom:16px; }
+  .dsec:last-child{ margin-bottom:0; }
+  .dsec h4{ font-size:12px; letter-spacing:.6px; text-transform:uppercase; color:var(--ink-faint); font-weight:500; margin:0 0 9px; }
+
+  .timeline{ list-style:none; margin:0; padding:0; }
+  .timeline li{ position:relative; padding:0 0 14px 22px; font-size:14.5px; color:var(--ink-soft); }
+  .timeline li::before{ content:""; position:absolute; left:4px; top:5px; width:9px; height:9px; border-radius:50%; background:#d4dae2; }
+  .timeline li::after{ content:""; position:absolute; left:8px; top:14px; bottom:-1px; width:2px; background:#eef1f5; }
+  .timeline li:last-child::after{ display:none; }
+  .timeline li.done::before{ background:var(--verified); }
+  .timeline li.now::before{ background:var(--submitted); box-shadow:0 0 0 4px rgba(47,111,237,.14); }
+  .timeline li.now{ color:var(--ink); font-weight:500; }
+  .timeline li .when{ display:block; font-size:12.5px; color:var(--ink-faint); margin-top:1px; font-weight:400; }
+
+  .todo{ list-style:none; margin:0; padding:0; }
+  .todo li{ display:flex; gap:10px; align-items:flex-start; padding:9px 11px; border:1px solid var(--line);
+    border-radius:11px; margin-bottom:8px; font-size:14.5px; }
+  .todo li .box{ font-size:16px; line-height:1.3; }
+  .todo li.done{ background:var(--verified-bg); border-color:#cbead6; color:#2c6b45; }
+  .todo li.due{ background:var(--action-bg); border-color:#f2dcae; color:#6f4e10; }
+
+  .actions{ display:flex; gap:9px; flex-wrap:wrap; margin-top:4px; }
+  .btn{
+    font:inherit; font-size:14.5px; font-weight:500; border-radius:11px; padding:11px 16px;
+    border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; flex:1; min-width:120px;
+  }
+  .btn.primary{ background:var(--ink); color:#fff; border-color:var(--ink); }
+  .btn.ghost{ background:#f5f7fa; }
+
+  .foot{ text-align:center; color:var(--ink-faint); font-size:12.5px; margin-top:20px; line-height:1.6; }
+  .filter{ display:flex; gap:8px; margin:0 2px 14px; overflow-x:auto; padding-bottom:2px; }
+  .filter button{
+    font:inherit; font-size:13.5px; font-weight:400; white-space:nowrap;
+    border:1px solid var(--line); background:#fff; color:var(--ink-soft);
+    padding:7px 14px; border-radius:999px; cursor:pointer;
+  }
+  .filter button.on{ background:var(--ink); color:#fff; border-color:var(--ink); font-weight:500; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>Permits</h1>
+    <span class="sub" id="today">—</span>
+  </div>
+  <span class="sample-tag">Sample data · redesign mockup · not live</span>
+
+  <div class="counts" id="counts"></div>
+
+  <div class="filter" id="filter">
+    <button data-f="all" class="on">All</button>
+    <button data-f="needs">Needs attention</button>
+    <button data-f="active">In progress</button>
+    <button data-f="verified">Verified</button>
+  </div>
+
+  <div id="list"></div>
+
+  <div class="foot">
+    Tap any case to expand its full trail · tap again to collapse.<br>
+    Cases with no update for over a week are flagged automatically.
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   Sample cases — realistic LE-style examples (clearly sample).
+   "today" is fixed so the >1-week stale rule is demonstrable.
+   ============================================================ */
+const TODAY = new Date('2026-08-12T09:00:00');
+document.getElementById('today').textContent =
+  TODAY.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+
+// helper: days ago label from ISO
+function ago(iso){
+  const d = new Date(iso);
+  const days = Math.floor((TODAY - d) / 86400000);
+  if (days <= 0) return {days, label:'today'};
+  if (days === 1) return {days, label:'yesterday'};
+  return {days, label: days + ' days ago'};
+}
+function fmt(iso){
+  return new Date(iso).toLocaleDateString('en-US',{month:'short',day:'numeric'});
+}
+
+const STALE_DAYS = 7; // more than a week with no update → "needs to be addressed"
+
+/* Each case:
+   status.kind drives the big status color; verify is the verification state;
+   steps = progress trail; timeline/todo/next power the expanded view. */
+const CASES = [
+  {
+    id:'c1',
+    street:'334 E 176th St',
+    place:'Bronx · Con Edison',
+    customer:'Maria Delgado',
+    caseNo:'CE-7742193',
+    submitted:'Con Ed Form A + service application',
+    status:{kind:'inspect', ico:'🔎', text:'Awaiting initial inspection'},
+    verify:{state:'verified', ref:'CE-7742193'},
+    lastUpdate:'2026-08-10T14:20:00',
+    stepIndex:3, // 0..steps
+    steps:['Prepared','Submitted','Under review','Inspection','Complete'],
+    stepState:'inspect',
+    timeline:[
+      {t:'Application prepared', w:'Jul 28', s:'done'},
+      {t:'Submitted to Con Ed — Form A', w:'Jul 30', s:'done'},
+      {t:'Case opened, under review', w:'Aug 3', s:'done'},
+      {t:'Initial inspection — awaiting date', w:'Aug 10', s:'now'},
+      {t:'Meter / turn-on', w:'—', s:'next'},
+    ],
+    todo:[
+      {t:'Confirm inspection window with customer', s:'due'},
+      {t:'Layout issued — reviewed', s:'done'},
+    ],
+    next:'Con Ed to assign inspection date — no action needed from us yet.',
+  },
+  {
+    id:'c2',
+    street:'1337 President St',
+    place:'Brooklyn · DOB / City',
+    customer:'Aaron Weiss',
+    caseNo:'(pending filing #)',
+    submitted:'Not submitted yet — application being prepared',
+    status:{kind:'pending', ico:'✏️', text:'Progress pending submission'},
+    verify:{state:'pending', ref:''},
+    lastUpdate:'2026-08-11T10:05:00',
+    stepIndex:1,
+    steps:['Prepared','Submitted','Under review','Inspection','Complete'],
+    stepState:'submitted',
+    timeline:[
+      {t:'Application drafted in DOB NOW', w:'Aug 9', s:'done'},
+      {t:'Ready to submit — needs final review', w:'Aug 11', s:'now'},
+      {t:'Submit electrical filing', w:'—', s:'next'},
+    ],
+    todo:[
+      {t:'Owner signature on file', s:'done'},
+      {t:'Submit filing to DOB NOW', s:'due'},
+    ],
+    next:'Review the drafted filing, then submit to DOB NOW.',
+  },
+  {
+    id:'c3',
+    street:'1202 Carroll St',
+    place:'Brooklyn · Con Edison',
+    customer:'Priya Nathan',
+    caseNo:'CE-7719004',
+    submitted:'Con Ed Form A submitted',
+    status:{kind:'submitted', ico:'📤', text:'Submitted — under review'},
+    verify:{state:'submitted', ref:'CE-7719004'},
+    lastUpdate:'2026-08-09T16:40:00',
+    stepIndex:2,
+    steps:['Prepared','Submitted','Under review','Inspection','Complete'],
+    stepState:'submitted',
+    timeline:[
+      {t:'Application prepared', w:'Aug 1', s:'done'},
+      {t:'Submitted to Con Ed', w:'Aug 4', s:'done'},
+      {t:'Con Ed reviewing — docs requested', w:'Aug 9', s:'now'},
+      {t:'Survey / service date', w:'—', s:'next'},
+    ],
+    todo:[
+      {t:'Upload proof of ownership', s:'due'},
+      {t:'Load calculation attached', s:'done'},
+    ],
+    next:'Con Ed requested docs — upload proof of ownership to keep it moving.',
+  },
+  {
+    id:'c4',
+    street:'89-15 Astoria Blvd',
+    place:'Queens · DOB / City',
+    customer:'Sam Okafor',
+    caseNo:'M00214877-I1',
+    submitted:'DOB NOW electrical filing + final inspection',
+    status:{kind:'verified', ico:'✅', text:'Signed off — complete'},
+    verify:{state:'verified', ref:'M00214877-I1'},
+    lastUpdate:'2026-08-06T11:15:00',
+    stepIndex:5,
+    steps:['Prepared','Submitted','Under review','Inspection','Complete'],
+    stepState:'verified',
+    timeline:[
+      {t:'Filing submitted', w:'Jul 15', s:'done'},
+      {t:'Permit issued', w:'Jul 22', s:'done'},
+      {t:'Inspection passed', w:'Aug 5', s:'done'},
+      {t:'Signed off / Letter of Completion', w:'Aug 6', s:'done'},
+    ],
+    todo:[
+      {t:'LOC saved to job file', s:'done'},
+      {t:'Customer notified', s:'done'},
+    ],
+    next:'Complete — nothing outstanding. Verified via DOB email #M00214877-I1.',
+  },
+  {
+    id:'c5',
+    street:'456 Grand Concourse',
+    place:'Bronx · Con Edison',
+    customer:'Devon Pierce',
+    caseNo:'CE-7688051',
+    submitted:'Con Ed Form A submitted',
+    status:{kind:'action', ico:'⚠️', text:'Docs pending — ball is with us'},
+    verify:{state:'submitted', ref:'CE-7688051'},
+    lastUpdate:'2026-07-30T09:00:00',   // >1 week ago → STALE
+    stepIndex:2,
+    steps:['Prepared','Submitted','Under review','Inspection','Complete'],
+    stepState:'action',
+    timeline:[
+      {t:'Application prepared', w:'Jul 18', s:'done'},
+      {t:'Submitted to Con Ed', w:'Jul 22', s:'done'},
+      {t:'Docs requested — response due', w:'Jul 30', s:'now'},
+      {t:'Survey / service date', w:'—', s:'next'},
+    ],
+    todo:[
+      {t:'Send customer deposit reminder', s:'due'},
+      {t:'Upload revised load letter', s:'due'},
+    ],
+    next:'No movement in over a week. Con Ed is waiting on our docs — upload the revised load letter and nudge the customer on the deposit.',
+  },
+];
+
+/* ---------- render ---------- */
+function verifyPill(v){
+  if(v.state==='verified')
+    return `<span class="verify v-verified"><span class="vico">✓</span>Verified via email · #${v.ref}</span>`;
+  if(v.state==='submitted')
+    return `<span class="verify v-submitted"><span class="vico">↑</span>Submitted · awaiting email confirm</span>`;
+  return `<span class="verify v-pending"><span class="vico">•</span>Pending submission</span>`;
+}
+
+function trail(c, stale){
+  const cur = c.stepIndex; // number of completed; current = index cur (0-based) or done if >= len
+  return c.steps.map((label,i)=>{
+    let cls='step';
+    if(i < cur) cls+=' done';
+    else if(i===cur){
+      cls+=' current';
+      if(stale) cls+=' stale';
+      else if(c.stepState==='action') cls+=' action';
+    }
+    const bead = (i<cur) ? '✓' : (i+1);
+    return `<div class="${cls}"><span class="bead">${bead}</span><span class="cap">${label}</span></div>`;
+  }).join('');
+}
+
+function caseCard(c){
+  const a = ago(c.lastUpdate);
+  const stale = a.days > STALE_DAYS && c.status.kind!=='verified';
+  const statusKind = stale ? 'stale' : c.status.kind;
+  const statusText = stale ? 'Needs attention — no update in '+a.days+' days' : c.status.text;
+  const statusIco  = stale ? '🚩' : c.status.ico;
+
+  const cat = c.status.kind==='verified' ? 'verified'
+            : (stale || c.status.kind==='action') ? 'needs'
+            : 'active';
+
+  return `
+  <div class="case ${stale?'stale':''}" data-id="${c.id}" data-cat="${cat}" data-verified="${c.status.kind==='verified'}">
+    <button class="summary" onclick="toggle('${c.id}')">
+      <div class="row1">
+        <div class="addr">
+          <div class="street">${c.street}</div>
+          <div class="meta">${c.place} · ${c.customer}</div>
+        </div>
+        <span class="chev">›</span>
+      </div>
+
+      ${stale ? `<div class="needs"><span class="dot"></span>This needs to be addressed</div>` : ``}
+
+      <div class="status ${statusKind}">
+        <span class="ico">${statusIco}</span>
+        <span class="txt">${statusText}</span>
+      </div>
+
+      <div class="facts">
+        <div class="fact"><span class="k">Last update</span>
+          <span class="v ${stale?'warn':''}">${a.label}${a.days>1?' · '+fmt(c.lastUpdate):''}</span></div>
+        <div class="fact"><span class="k">Submitted</span>
+          <span class="v">${c.submitted}</span></div>
+        <div class="fact"><span class="k">Case #</span>
+          <span class="v">${c.caseNo}</span></div>
+        ${verifyPill(c.verify)}
+      </div>
+
+      <div class="trail">
+        <div class="trail-head">Progress</div>
+        <div class="steps">${trail(c, stale)}</div>
+      </div>
+    </button>
+
+    <div class="detail">
+      <div class="detail-in">
+        <div class="dsec">
+          <h4>Full history</h4>
+          <ul class="timeline">
+            ${c.timeline.map(e=>`<li class="${e.s==='done'?'done':e.s==='now'?'now':''}">${e.t}<span class="when">${e.w}</span></li>`).join('')}
+          </ul>
+        </div>
+        <div class="dsec">
+          <h4>What still needs doing</h4>
+          <ul class="todo">
+            ${c.todo.map(t=>`<li class="${t.s}"><span class="box">${t.s==='done'?'☑':'☐'}</span><span>${t.t}</span></li>`).join('')}
+          </ul>
+        </div>
+        <div class="dsec">
+          <h4>Next</h4>
+          <div class="fact"><span class="v">${c.next}</span></div>
+        </div>
+        <div class="actions">
+          <button class="btn primary">Open job</button>
+          <button class="btn ghost">Update status</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function render(filter){
+  const list = document.getElementById('list');
+  list.innerHTML = CASES.map(caseCard).join('');
+  // counts
+  let total=CASES.length, needs=0, verified=0, active=0;
+  CASES.forEach(c=>{
+    const a=ago(c.lastUpdate);
+    const stale=a.days>STALE_DAYS && c.status.kind!=='verified';
+    if(c.status.kind==='verified') verified++;
+    else if(stale||c.status.kind==='action') needs++;
+    else active++;
+  });
+  document.getElementById('counts').innerHTML =
+    `<div class="count"><div class="n">${total}</div><div class="l">Open cases</div></div>
+     <div class="count ${needs?'alert':''}"><div class="n">${needs}</div><div class="l">Need attention</div></div>
+     <div class="count"><div class="n">${verified}</div><div class="l">Verified</div></div>`;
+  applyFilter(filter||'all');
+}
+
+function toggle(id){
+  const el = document.querySelector('.case[data-id="'+id+'"]');
+  if(el) el.classList.toggle('open');
+}
+
+function applyFilter(f){
+  document.querySelectorAll('.case').forEach(el=>{
+    let show=true;
+    if(f==='needs')    show = el.dataset.cat==='needs';
+    if(f==='active')   show = el.dataset.cat==='active';
+    if(f==='verified') show = el.dataset.verified==='true';
+    el.style.display = show ? '' : 'none';
+  });
+}
+
+document.getElementById('filter').addEventListener('click', e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  document.querySelectorAll('#filter button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  applyFilter(b.dataset.f);
+});
+
+render('all');
+// open the stale one first so the "needs addressing" treatment is visible
+document.querySelector('.case.stale')?.classList.add('open');
+</script>
+</body>
+</html>

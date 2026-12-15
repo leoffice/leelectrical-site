@@ -406,7 +406,9 @@ export function buildQbStatementPdf(model, overrides = {}) {
       ensureSpace(rowH + 4, false);
       // ASCII only — middle-dot · becomes "?" in PDF esc()
       const refBit = p.ref && !/^\d+$/.test(String(p.ref)) ? ` - ${p.ref}` : "";
-      const desc = `Payment - ${p.method || "Payment"}${refBit}`;
+      const desc = p.synthetic
+        ? "Payment received (on file)"
+        : `Payment - ${p.method || "Payment"}${refBit}`;
       pg.text(COL_DATE, y, p.date || "-", { size: 8.5, color: BLACK });
       pg.text(COL_INV, y, p.invoiceNo || "", { size: 8.5, color: BLACK });
       pg.text(COL_DESC, y, clip(desc, DESC_MAX_W, 8.5), { size: 8.5, color: GRAY });

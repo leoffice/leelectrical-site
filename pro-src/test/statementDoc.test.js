@@ -84,8 +84,17 @@ describe("statementDoc", () => {
     const items = listStatementItems(jobs);
     const only = [items[0].id]; // paid one
     const m = buildStatementModel({ jobs, type: "activity", selectedIds: only });
-    expect(m.rows).toHaveLength(1);
-    expect(m.rows[0].invoiceNo).toBe("230100");
+    // Exactly one invoice is selected (selection filtering intact).
+    expect(m.invoiceRows).toHaveLength(1);
+    const invRows = m.rows.filter((r) => r.kind === "invoice");
+    expect(invRows).toHaveLength(1);
+    expect(invRows[0].invoiceNo).toBe("230100");
+    // A fully-paid invoice with no itemized ledger now surfaces its
+    // openBalance-implied "payment on file" so the statement shows payments.
+    const payRows = m.rows.filter((r) => r.kind === "payment");
+    expect(payRows).toHaveLength(1);
+    expect(payRows[0].description).toMatch(/on file/i);
+    expect(m.rows[m.rows.length - 1].runningBalance).toBeCloseTo(0, 0);
   });
 
   it("balance_forward carries prior balance before dateFrom", () => {
@@ -184,6 +193,55 @@ describe("statementDoc", () => {
     expect(m.rows[0].kind).toBeUndefined();
     expect(m.paymentLines.length).toBe(4);
     expect(m.totalDue).toBeCloseTo(16700, 0);
+  });
+
+  /**
+   * Regression: QBO-synced / imported invoice where the paid amount is known
+   * via openBalance (amountPaid = total - open) but the itemized payments[]
+   * ledger is empty. Previously the statement showed charges + balance due but
+   * NO payments applied, and activity's running balance treated the whole
+   * invoice as unpaid. A synthetic "payment on file" line must appear.
+   */
+  const qboNoLedger = {
+    id: "qbo-231595",
+    invoiceNo: "231595",
+    invoiceDate: "2026-02-17",
+    customer: "Morgan Cash Inc",
+    businessName: "Morgan Cash Inc",
+    amount: "10200",
+    openBalance: "6000",
+    paid: false,
+    status: { Paid: { d: "2026-03-01" } },
+    // no payments[] ledger
+  };
+
+  it("synthesizes a payment-on-file line for partial pay with no ledger (all types)", () => {
+    for (const type of ["open_items", "activity", "balance_forward"]) {
+      const m = buildStatementModel({
+        jobs: [qboNoLedger],
+        type,
+        customerName: "Morgan Cash Inc",
+        ...(type !== "open_items" ? { dateFrom: "2026-01-01", dateTo: "2026-12-31" } : {}),
+      });
+      expect(m.paymentLines.length).toBe(1);
+      expect(m.paymentLines[0].amount).toBeCloseTo(4200, 0);
+      expect(m.paymentLines[0].synthetic).toBe(true);
+      expect(m.totalPaid).toBeCloseTo(4200, 0);
+      // Opening charge - payment applied = balance due, on every type.
+      expect(m.totalDue).toBeCloseTo(6000, 0);
+    }
+  });
+
+  it("no-ledger partial pay renders a payment line in the PDF", async () => {
+    const m = buildStatementModel({ jobs: [qboNoLedger], type: "open_items" });
+    const blob = buildQbStatementPdf(m);
+    const text = new TextDecoder("latin1").decode(new Uint8Array(await blob.arrayBuffer()));
+    const strings = [...text.matchAll(/\(([^)\\]*(?:\\.[^)\\]*)*)\)\s*Tj/g)].map((mm) =>
+      mm[1].replace(/\\(.)/g, "$1")
+    );
+    const joined = strings.join(" | ");
+    expect(joined).toMatch(/Payment received \(on file\)/);
+    expect(joined).toContain("$4,200.00");
   });
 });
 

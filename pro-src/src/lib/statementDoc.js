@@ -52,6 +52,17 @@ function dateKey(raw) {
   return "";
 }
 
+/** Best known payment date for an invoice whose ledger is empty (QBO-synced). */
+function paidDateKey(job) {
+  return dateKey(
+    s(job?.status?.Paid?.d) ||
+      s(job?.paidAt) ||
+      s(job?.lastPaymentDate) ||
+      s(job?.status?.["Follow-up"]?.d) ||
+      ""
+  );
+}
+
 function inDateRange(iso, from, to) {
   if (!iso) return !from && !to;
   if (from && iso < from) return false;
@@ -259,6 +270,7 @@ export function buildStatementModel({
   if (typeId === "activity" || typeId === "balance_forward" || typeId === "open_items") {
     for (const r of rows) {
       const pays = normalizePayments(r.job);
+      let pushedSum = 0;
       for (const p of pays) {
         const pIso = dateKey(p.date || p.paidAt || p.createdAt);
         // Open items: always show payments on selected invoices.
@@ -274,6 +286,30 @@ export function buildStatementModel({
           unverified: !!(p.unverified || p.pending || p.status === "unverified"),
           jobId: r.jobId,
         });
+        pushedSum += parseAmount(p.amount);
+      }
+      // QBO-synced / imported invoices carry the paid amount via openBalance
+      // (amountPaid = invoice total - open) WITHOUT an itemized payments[] ledger.
+      // Without this, a partially-paid invoice shows charges + balance due but
+      // NO "payments applied" line, and activity's running balance treats the
+      // whole invoice as unpaid. Synthesize a single "Payment on file" line for
+      // the gap so opening balance - payment(s) applied = balance due renders.
+      const gap = Math.round(((Number(r.paid) || 0) - pushedSum) * 100) / 100;
+      if (gap > 0.01) {
+        const pIso = paidDateKey(r.job) || r.dateIso || "";
+        if (!(useRange && (dateFrom || dateTo) && !inDateRange(pIso, dateFrom, dateTo))) {
+          paymentLines.push({
+            date: pIso ? fmtInvoiceDate(pIso) : "",
+            dateIso: pIso,
+            invoiceNo: r.invoiceNo,
+            method: "Payment on file",
+            amount: gap,
+            ref: "",
+            unverified: false,
+            synthetic: true,
+            jobId: r.jobId,
+          });
+        }
       }
     }
     paymentLines.sort((a, b) => {
@@ -314,8 +350,9 @@ export function buildStatementModel({
       const method = p.method || "Payment";
       // Prefer clean Zelle wording; never use middle-dot (PDF turns · into ?)
       const refBit = p.ref && !/^\d+$/.test(String(p.ref)) ? ` ${p.ref}` : "";
-      const payLabel =
-        /zelle/i.test(method) || /zelle/i.test(p.note || "")
+      const payLabel = p.synthetic
+        ? "Payment received (on file)"
+        : /zelle/i.test(method) || /zelle/i.test(p.note || "")
           ? `Payment - Zelle${refBit}`
           : `Payment - ${method}${refBit ? ` -${refBit}` : ""}`;
       events.push({
