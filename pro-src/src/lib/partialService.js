@@ -100,14 +100,26 @@ export function buildPartialServiceLines({
 }
 
 /** True when any line is (or reads like) a partial-service visit. */
+const CONED_ITEM_RE = /coned\s*service|\bcon\s*ed(?:ison)?\s*service\b|service request of coned/i;
+
+function lineItemName(ln) {
+  return String((ln && (ln.itemName || ln.item || ln.name)) || "");
+}
+
+/** True when any line is a Con Ed service-call item (refund email), not merely a mention of Con Ed. */
 export function hasPartialServiceLines(lines) {
-  return (Array.isArray(lines) ? lines : []).some(
-    (ln) =>
-      ln &&
-      (ln.partialService === true ||
-        PARTIAL_RE.test(String(ln.itemName || "")) ||
-        BRIDGE_RE.test(String(ln.description || "")))
-  );
+  return (Array.isArray(lines) ? lines : []).some((ln) => {
+    if (!ln) return false;
+    const name = lineItemName(ln);
+    const desc = String(ln.description || "");
+    return (
+      ln.partialService === true ||
+      PARTIAL_RE.test(name) ||
+      BRIDGE_RE.test(desc) ||
+      CONED_ITEM_RE.test(name) ||
+      CONED_ITEM_RE.test(desc)
+    );
+  });
 }
 
 /** True when this job's invoice is a partial-service invoice. */

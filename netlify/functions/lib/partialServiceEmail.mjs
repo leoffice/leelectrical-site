@@ -27,14 +27,21 @@ export const CONED_REFUND_INSTRUCTIONS = [
 
 export const CONED_REFUND_MARKER = "Claims Administration";
 
+const CONED_ITEM_RE = /coned\s*service|\bcon\s*ed(?:ison)?\s*service\b|service request of coned/i;
+
 function hasPartialServiceLines(lines) {
-  return (Array.isArray(lines) ? lines : []).some(
-    (ln) =>
-      ln &&
-      (ln.partialService === true ||
-        PARTIAL_RE.test(String(ln.itemName || "")) ||
-        BRIDGE_RE.test(String(ln.description || "")))
-  );
+  return (Array.isArray(lines) ? lines : []).some((ln) => {
+    if (!ln) return false;
+    const name = String(ln.itemName || ln.item || ln.name || "");
+    const desc = String(ln.description || "");
+    return (
+      ln.partialService === true ||
+      PARTIAL_RE.test(name) ||
+      BRIDGE_RE.test(desc) ||
+      CONED_ITEM_RE.test(name) ||
+      CONED_ITEM_RE.test(desc)
+    );
+  });
 }
 
 /** True when this invoice job is a partial-service (temporary bridge) job. */

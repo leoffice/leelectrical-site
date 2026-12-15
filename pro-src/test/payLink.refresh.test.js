@@ -60,6 +60,23 @@ const jobsDoc = {
 // and poisoned the addresses with a dictation leftover.
 const ovDoc = {
   ov: {
+    "local-mispar-428broadway-260741": {
+      invoiceNo: "260741",
+      customer: "Mispar 1 LLC",
+      amount: "$2,200",
+      openBalance: 2000,
+      paymentBaseline: 2200,
+      amountWhenBaselined: 2200,
+      email: "Mispar1llc@gmail.com",
+      serviceAddress: "428 Broadway, New York, NY 10013",
+      billingAddress: "428 Broadway",
+      zip: "10013",
+      invoiceLines: [
+        { description: "Long run heater", qty: 1, unitPrice: 1300 },
+        { description: "Short run heater", qty: 1, unitPrice: 900 },
+      ],
+      payments: [{ id: "pay-1", amount: "$200", method: "Zelle", date: "2026-11-18" }],
+    },
     "local-1785688750694": {
       amount: "$9,200",
       openBalance: 2300,
@@ -277,5 +294,46 @@ describe("refresh-on-open", () => {
     expect(body.ok).toBe(true);
     expect(body.payload.c).toBe("Goodness and kindness");
     expect(body.payload.d).toBe("$2,300.00");
+  });
+
+  it("refreshes an office-only invoice that lives in the ov overlay, not jobsdata", async () => {
+    const frozen = {
+      j: "local-mispar-428broadway-260741",
+      i: "260741",
+      a: 2560,
+      fe: 1,
+      c: "Mispar 1 LLC",
+      w: "old three line snapshot",
+      t: "$2,560.00",
+      d: "$2,560.00",
+      p: "",
+      ps: [],
+      e: "Mispar1llc@gmail.com",
+      sl: "blzelectric",
+      pay: "https://secure.cardknox.com/blzelectric?xAmount=2560",
+      as: "2026-11-17",
+      k: "i",
+      lines: [
+        { description: "Long run heater", qty: 1, unitPrice: 1300 },
+        { description: "Short run heater", qty: 1, unitPrice: 900 },
+        { description: "Install quad outlet box", qty: 2, unitPrice: 180 },
+      ],
+    };
+    paylinks.set(
+      "pl-260741-n2o0",
+      JSON.stringify({ payload: frozen, createdAt: Date.now(), invoiceNo: "260741" })
+    );
+    const res = await jsonGet("260741-n2o0");
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.payload.lines).toHaveLength(2);
+    expect(body.payload.lines.some((ln) => /quad outlet/i.test(ln.description))).toBe(false);
+    expect(body.payload.t).toBe("$2,200.00");
+    expect(body.payload.a).toBe(2000);
+    expect(body.payload.d).toBe("$2,000.00");
+    expect(body.payload.p).toBe("$200.00");
+    expect(body.payload.ps).toHaveLength(1);
+    expect(body.payload.j).toBe("local-mispar-428broadway-260741");
+    expect(body.payload.as).not.toBe("2026-11-17");
   });
 });

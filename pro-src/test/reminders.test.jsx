@@ -88,14 +88,13 @@ describe("Reminders tab", () => {
     await user.click(screen.getByTestId("reminder-headline-unsent:J-9:invoice"));
     await user.click(screen.getByTestId("unsent-doc-send-reminder"));
 
-    // Pick what it should say before anything is sent.
-    const moods = await screen.findByTestId("email-mood-grid");
-    expect(moods).toBeInTheDocument();
-    await user.click(within(moods).getByTestId("mood-friendly"));
+    // Invoice follow-up uses the approved polite/firm design, not a mood draft.
+    expect(await screen.findByTestId("reminder-tone")).toHaveTextContent("Polite");
+    expect(screen.queryByTestId("email-mood-grid")).not.toBeInTheDocument();
 
     // Backing out shows the next option instead of losing the reminder.
     await user.click(screen.getByLabelText("Close"));
-    await waitFor(() => expect(screen.queryByTestId("email-mood-grid")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("reminder-tone")).not.toBeInTheDocument());
     expect(screen.getByTestId("unsent-doc-actions")).toBeInTheDocument();
     expect(screen.getByTestId("reminders-view")).toBeInTheDocument();
   });

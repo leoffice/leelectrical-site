@@ -109,6 +109,32 @@ describe("partial-service preset lines", () => {
 });
 
 describe("Con Ed refund block in the customer email", () => {
+  it("treats an 8 Coned Service catalog item as a refund-email job", () => {
+    const job = {
+      customer: "Mendel Cohen",
+      invoiceNo: "251839",
+      invoiceLines: [
+        { itemName: "8 Coned Service:8 Coned Service", description: "Coned ticket — main service entrance", qty: 1, unitPrice: 210 },
+      ],
+    };
+    expect(jobHasPartialService(job)).toBe(true);
+    const body = defaultDocEmailBody(job, "invoice");
+    expect(body).toContain(CONED_REFUND_MARKER);
+    expect(body).toContain("30 Flatbush Ave 11217");
+  });
+
+  it("does not treat a filing line that merely mentions coned as a Coned item", () => {
+    const job = {
+      customer: "Mendel Cohen",
+      invoiceNo: "251840",
+      invoiceLines: [
+        { itemName: "Service Upgrade:1 Meter", description: "Filing with the city and coned.", qty: 1, unitPrice: 2800 },
+      ],
+    };
+    expect(jobHasPartialService(job)).toBe(false);
+    expect(defaultDocEmailBody(job, "invoice")).not.toContain(CONED_REFUND_MARKER);
+  });
+
   it("partial-service invoice email body carries the exact refund block near the top", () => {
     const body = defaultDocEmailBody(partialJob(), "invoice");
     expect(body).toContain(CONED_REFUND_INSTRUCTIONS);

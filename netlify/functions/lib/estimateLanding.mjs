@@ -23,10 +23,21 @@ export function todayISO() {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** QBO-style progress lines: keep full rate, scale qty by deposit %. */
+/** Explicit pay-in-full (filing fee or any line chosen at 100%, not 50%). */
+export function isFullPayLine(ln) {
+  if (!ln) return false;
+  if (ln.payFull === true || ln.payFull === 1 || ln.payFull === "1") return true;
+  const raw = ln.depositPct != null && ln.depositPct !== "" ? ln.depositPct : ln.dp;
+  return parseMoney(raw) >= 99.99;
+}
+
+/** QBO-style progress lines: keep full rate, scale qty by deposit %.
+ *  Lines marked pay-in-full stay at 100% even when the deposit default is 50%. */
 export function progressBillLines(lines, progressPct = 50) {
-  const pct = Math.min(100, Math.max(0, parseMoney(progressPct))) / 100;
+  const fallback = Math.min(100, Math.max(0, parseMoney(progressPct))) / 100;
   return (lines || []).map((ln) => {
+    const full = isFullPayLine(ln);
+    const pct = full ? 1 : fallback;
     const baseQty = parseMoney(ln.qty) || 1;
     const rate = parseMoney(ln.unitPrice || ln.rate) || 0;
     const qty = pct >= 1 ? baseQty : Math.round(baseQty * pct * 1e7) / 1e7;
@@ -38,6 +49,7 @@ export function progressBillLines(lines, progressPct = 50) {
       unitPrice: rate,
       amount: Math.round(qty * rate * 100) / 100,
       progressBilling: pct < 1,
+      ...(full ? { payFull: true, depositPct: 100, dp: 100 } : {}),
     };
   });
 }

@@ -1,5 +1,5 @@
 import { getStore } from "./lib/storage/index.mjs";
-import { loadLiveInvoiceJob, refreshedInvoicePayload } from "./lib/payLinkRefresh.mjs";
+import { loadLiveInvoiceJob, refreshedDocPayload, refreshedInvoicePayload } from "./lib/payLinkRefresh.mjs";
 
 const SITE = "https://leelectrical.us";
 const TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
@@ -87,7 +87,6 @@ export async function healMissingPayLink(store, code, hints = {}) {
 async function refreshRecord(store, code, record, jobIdHint = "") {
   const payload = record?.payload;
   if (!payload || typeof payload !== "object" || !payload.i) return record;
-  if (payload.k === "e" || payload.kind === "estimate") return record;
   if (record.createdAt && Date.now() - record.createdAt > TTL_MS) return record;
   let fresh = null;
   try {
@@ -96,7 +95,7 @@ async function refreshRecord(store, code, record, jobIdHint = "") {
       jobId: String(jobIdHint || payload.j || "").trim(),
       customer: String(payload.c || "").trim(),
     });
-    fresh = refreshedInvoicePayload(payload, job);
+    fresh = refreshedDocPayload(payload, job);
   } catch (err) {
     console.error("[pay-link] refresh failed — serving stored snapshot", err);
   }

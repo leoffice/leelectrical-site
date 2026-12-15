@@ -42,51 +42,116 @@ function normName(s) {
     .trim();
 }
 
+function newestEdit(jobs) {
+  return jobs.slice().sort((a, b) => (Number(a._savedAt) || 0) - (Number(b._savedAt) || 0)).pop();
+}
+
+function mergeOverlay(job, ov) {
+  if (!job) return null;
+  const patch = ov?.[String(job.id)];
+  if (isPlainObject(patch)) return deepMerge(job, patch);
+  return job;
+}
+
+/**
+ * A local invoice often never lands in jobsdata — the office save, a later
+ * line edit, and a Sola payment all live on jobstate ov[id] (see
+ * sola-payment patchJobPayment). Those records carry invoiceNo. A partial
+ * edit patch for a jobsdata job does not, so it is not treated as a job.
+ */
+export function standaloneOvJob(ov, id) {
+  const key = String(id || "").trim();
+  if (!key || key.charAt(0) === "_") return null;
+  const patch = ov?.[key];
+  if (!isPlainObject(patch)) return null;
+  const invoiceNo = String(patch.invoiceNo || "").trim();
+  const estimateNo = String(patch.estimateNo || "").trim();
+  // Estimates live on estimateNo. A local id from the emailed link is enough.
+  if (!invoiceNo && !estimateNo) return null;
+  return { ...patch, id: String(patch.id || key) };
+}
+
+function pickByInvoice(jobs, wantInv, customer) {
+  const matches = jobs.filter((j) => {
+    if (!j) return false;
+    const inv = String(j.invoiceNo || "").trim();
+    const est = String(j.estimateNo || "").trim();
+    return inv === wantInv || est === wantInv;
+  });
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    const want = normName(customer);
+    const named = want ? matches.filter((j) => normName(j.customer) === want) : [];
+    // Prefer the newest edit when the same customer has clones of the invoice.
+    if (named.length) return newestEdit(named);
+    return null;
+  }
+  return jobs.find((j) => j && String(j.id || "").includes(wantInv)) || null;
+}
+
+/**
+ * Resolve the job the pay page should render.
+ * Job id wins (never let a shared DocNumber steal the link). Office-only
+ * jobs that exist solely in the ov overlay count — that is where line edits
+ * and incoming payments are written when jobsdata has no row (260741).
+ * Invoice numbers are NOT unique, so a bare invoiceNo only resolves when it
+ * is unambiguous or the customer name matches.
+ */
+export function pickLiveInvoiceJob({ jobs = [], ov = {}, invoiceNo = "", jobId = "", customer = "" } = {}) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const ovMap = isPlainObject(ov) ? ov : {};
+  const wantId = String(jobId || "").trim();
+  const wantInv = String(invoiceNo || "").trim();
+
+  if (wantId) {
+    const inJobs = list.find((j) => j && String(j.id || "") === wantId) || null;
+    if (inJobs) return mergeOverlay(inJobs, ovMap);
+    const local = standaloneOvJob(ovMap, wantId);
+    if (local) {
+      const doc = String(local.invoiceNo || local.estimateNo || "").replace(/\D/g, "");
+      const want = String(wantInv || "").replace(/\D/g, "");
+      if (!wantInv || !doc || doc === want) return local;
+    }
+  }
+
+  if (!wantInv) return null;
+
+  const fromJobs = pickByInvoice(list, wantInv, customer);
+  if (fromJobs) return mergeOverlay(fromJobs, ovMap);
+
+  const known = new Set(list.map((j) => (j && j.id != null ? String(j.id) : "")));
+  const ovOnly = [];
+  for (const id of Object.keys(ovMap)) {
+    if (known.has(id)) continue;
+    const local = standaloneOvJob(ovMap, id);
+    if (local) ovOnly.push(local);
+  }
+  return pickByInvoice(ovOnly, wantInv, customer);
+}
+
 /**
  * Find the live job for an invoice: jobsdata merged with the ov edit overlay
- * (user edits always win at render time — state.mjs contract).
- *
- * Invoice numbers are NOT unique (251854 belongs to both Gabriel development
- * and Goodness and kindness), so a bare invoiceNo only resolves when it is
- * unambiguous or the customer name matches — never guess across customers.
+ * (user edits always win at render time — state.mjs contract). Falls back to
+ * an overlay-only local job so an emailed link is not stuck on the send-time
+ * snapshot when the invoice was never copied into jobsdata.
  */
 export async function loadLiveInvoiceJob({ invoiceNo = "", jobId = "", customer = "" } = {}) {
-  let doc;
+  let doc = null;
   try {
     doc = await getStore("jobsdata").get(JOBS_KEY, { type: "json" });
   } catch (err) {
     console.error("[pay-link] refresh: jobsdata read failed", err);
-    return null;
   }
-  const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
-  const wantId = String(jobId || "").trim();
-  const wantInv = String(invoiceNo || "").trim();
-  let job = wantId ? jobs.find((j) => j && String(j.id || "") === wantId) || null : null;
-  if (!job && wantInv) {
-    const matches = jobs.filter((j) => j && String(j.invoiceNo || "").trim() === wantInv);
-    if (matches.length === 1) {
-      job = matches[0];
-    } else if (matches.length > 1) {
-      const want = normName(customer);
-      const named = want ? matches.filter((j) => normName(j.customer) === want) : [];
-      // Prefer the newest edit when the same customer has clones of the invoice.
-      if (named.length) {
-        job = named.sort((a, b) => (Number(a._savedAt) || 0) - (Number(b._savedAt) || 0)).pop();
-      }
-    } else {
-      job = jobs.find((j) => j && String(j.id || "").includes(wantInv)) || null;
-    }
-  }
-  if (!job) return null;
+  let ovMap = {};
   try {
     const ovDoc = await getStore("jobstate").get(OV_KEY, { type: "json" });
-    const patch = ovDoc?.ov?.[String(job.id)];
-    if (isPlainObject(patch)) job = deepMerge(job, patch);
+    if (isPlainObject(ovDoc?.ov)) ovMap = ovDoc.ov;
   } catch (err) {
     // Overlay unavailable — jobsdata alone still beats a frozen snapshot.
     console.error("[pay-link] refresh: ov overlay read failed", err);
   }
-  return job;
+  const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
+  return pickLiveInvoiceJob({ jobs, ov: ovMap, invoiceNo, jobId, customer });
 }
 
 function paymentRows(job) {
@@ -144,6 +209,15 @@ export function refreshedInvoicePayload(stored, job) {
   const lines = compactLines(job, "invoice");
   if (lines.length) payload.lines = lines;
   else delete payload.lines;
+  if (payload.pay && /cardknox/i.test(String(payload.pay))) {
+    try {
+      const u = new URL(payload.pay);
+      const amt = String(payload.a);
+      u.searchParams.set("xAmount", amt);
+      if (u.searchParams.has("xCustom01")) u.searchParams.set("xCustom01", amt);
+      payload.pay = u.toString();
+    } catch { /* keep the stored pay URL if it is not a URL */ }
+  }
   // Money changed vs the minted snapshot → the stored PDF is stale too; rf
   // tells the pay page to build the PDF from this payload instead. STICKY:
   // once the amounts have drifted from the mint, the stored PDF stays stale
@@ -155,4 +229,42 @@ export function refreshedInvoicePayload(stored, job) {
   if (moneyChanged) payload.rf = 1;
   else delete payload.rf;
   return payload;
+}
+
+function includedTotal(lines) {
+  return (lines || []).reduce((sum, ln) => {
+    if (ln?.on === 0) return sum;
+    const q = Number(ln?.qty);
+    const qty = Number.isFinite(q) ? q : 0;
+    const unit = Number(ln?.unitPrice) || 0;
+    return sum + Math.round(qty * unit * 100) / 100;
+  }, 0);
+}
+
+/** Estimate accept page: same code, current lines. Qty 0 / optional start off. */
+export function refreshedEstimatePayload(stored, job) {
+  if (!stored || !job) return null;
+  const lines = compactLines(job, "estimate");
+  const total = Math.round(includedTotal(lines) * 100) / 100;
+  return {
+    ...stored,
+    j: String(job.id || stored.j || "").trim(),
+    c: String(job.customer || stored.c || "").trim(),
+    w: workDescription(job),
+    a: total,
+    t: total > 0 ? money(total) : String(job.amount || stored.t || ""),
+    d: total > 0 ? money(total) : "",
+    lines,
+    ph: String(job.phone || stored.ph || "").trim(),
+    sa: firstAddressParagraph(job.serviceAddress || job.address || stored.sa || ""),
+    ba: billToAddressForJob(job) || stored.ba || "",
+    as: new Date().toISOString().slice(0, 10),
+    k: "e",
+  };
+}
+
+export function refreshedDocPayload(stored, job) {
+  if (!stored || !job) return null;
+  if (stored.k === "e" || stored.kind === "estimate") return refreshedEstimatePayload(stored, job);
+  return refreshedInvoicePayload(stored, job);
 }

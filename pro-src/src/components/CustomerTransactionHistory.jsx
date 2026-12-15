@@ -1,7 +1,7 @@
 // Compact short-transaction list for a customer company (all job addresses;
 // not sub-companies). Shown under Invoice/Estimates/CO/Addresses tabs when
 // "Short transactions" is on. Prefer one-line rows; second line only for due.
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   buildCustomerTransactions,
@@ -269,6 +269,12 @@ export default function CustomerTransactionHistory({
   const [filter, setFilter] = useState(defaultFilter || "all");
   const [sort, setSort] = useState("new");
   const [showLegacyWeb, setShowLegacyWeb] = useState(!hideLegacyWebDefault);
+  // Company History is thousands of rows. Paint the first page, then more.
+  const PAGE = 48;
+  const [visible, setVisible] = useState(PAGE);
+  useEffect(() => {
+    setVisible(PAGE);
+  }, [filter, sort, showLegacyWeb]);
 
   // Build full list once per jobs/sort — filter tabs are free after that.
   const allRows = useMemo(
@@ -476,7 +482,7 @@ export default function CustomerTransactionHistory({
           </div>
         ) : (
           <div className="space-y-1.5" data-testid="customer-txn-list">
-            {rows.map((row) => {
+            {rows.slice(0, visible).map((row) => {
               const testId =
                 row.kind === "invoice"
                   ? "cust-txn-inv-" + row.docNo
@@ -495,6 +501,16 @@ export default function CustomerTransactionHistory({
                 />
               );
             })}
+            {visible < rows.length ? (
+              <button
+                type="button"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600"
+                data-testid="cust-txn-show-more"
+                onClick={() => setVisible((n) => n + PAGE)}
+              >
+                Show more ({rows.length - visible} older)
+              </button>
+            ) : null}
           </div>
         )}
       </div>

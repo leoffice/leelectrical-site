@@ -2,6 +2,11 @@ import { sendDocEmail } from "./lib/docEmail.mjs";
 import { sendStatementEmail } from "./lib/statementEmailServer.mjs";
 import { sendApplicationEmail } from "./lib/applicationEmail.mjs";
 import { authorizeSend } from "./lib/sendAuth.mjs";
+import {
+  PAYMENT_REMINDER_MASTER,
+  buildPaymentReminderEmail,
+  reminderRecipient,
+} from "../../pro-src/src/lib/paymentReminderEmail.js";
 
 function json(o, status = 200) {
   return new Response(JSON.stringify(o), {
@@ -33,6 +38,32 @@ export default async (req) => {
   }
 
   const kind = String(body.kind || "invoice").toLowerCase();
+  // Payment reminders use the approved polite/firm HTML. Master off: never send.
+  if (kind === "reminder") {
+    const job = body.job || {};
+    const email = String(body.email || body.to || job.email || "").trim();
+    const draft = buildPaymentReminderEmail({
+      job,
+      today: body.today || "",
+      payLink: body.payLink || body.payUrl || "",
+      days: body.daysOverdue,
+    });
+    const pin = reminderRecipient(email);
+    return json({
+      ok: false,
+      skipped: true,
+      sent: false,
+      reason: PAYMENT_REMINDER_MASTER ? "reminder_needs_go" : "reminder_master_off",
+      tone: draft.tone,
+      subject: draft.subject,
+      boxLabel: draft.boxLabel,
+      html: draft.html,
+      text: draft.text,
+      to: pin.to,
+      blockedCustomer: pin.blockedCustomer,
+      master: PAYMENT_REMINDER_MASTER,
+    });
+  }
   if (
     kind !== "invoice" &&
     kind !== "estimate" &&

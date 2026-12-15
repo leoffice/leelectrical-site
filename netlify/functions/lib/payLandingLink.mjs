@@ -103,14 +103,31 @@ export function compactLines(job, kind = "invoice") {
     job?.items ||
     [];
   return (Array.isArray(raw) ? raw : [])
-    .filter((ln) => ln && (ln.description || ln.itemName || amt(ln.unitPrice || ln.rate || ln.amount)))
-    .map((ln) => ({
-      itemName: String(ln.itemName || "").trim(),
-      itemId: String(ln.itemId || "").trim(),
-      description: String(ln.description || ln.itemName || "").trim(),
-      qty: amt(ln.qty) || 1,
-      unitPrice: amt(ln.unitPrice || ln.rate) || amt(ln.amount),
-    }))
+    .filter((ln) => ln && (ln.description || ln.itemName || amt(ln.unitPrice || ln.rate || ln.amount) || (ln.qty === 0 || ln.qty === "0")))
+    .map((ln) => {
+      const missingQty = ln.qty == null || ln.qty === "";
+      const qty = missingQty ? 1 : amt(ln.qty);
+      const desc = String(ln.description || ln.itemName || "").trim();
+      const off =
+        kind === "estimate" &&
+        (ln.on === 0 || ln.optional === true || ln.optional === 1 || ln.checked === false || qty === 0 || /^\s*optional\b/i.test(desc));
+      const full =
+        ln.payFull === true ||
+        ln.payFull === 1 ||
+        ln.payFull === "1" ||
+        amt(ln.depositPct) >= 99.99 ||
+        amt(ln.dp) >= 99.99;
+      return {
+        itemName: String(ln.itemName || "").trim(),
+        itemId: String(ln.itemId || "").trim(),
+        description: desc,
+        qty,
+        unitPrice: amt(ln.unitPrice || ln.rate) || amt(ln.amount),
+        ...(off ? { optional: 1, on: 0 } : {}),
+        // Chosen at send: this line is paid 100% on the deposit, not 50%.
+        ...(full ? { dp: 100, payFull: 1 } : {}),
+      };
+    })
     .slice(0, 80);
 }
 

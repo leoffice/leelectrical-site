@@ -1,6 +1,6 @@
 // Customer-level transaction ledger — invoices, estimates, payments across
 // all job addresses for one company (not sub-companies).
-import { openBalance, invoiceTotal, amountPaid, dedupeJobsByInvoiceNo } from "./customers.js";
+import { openBalance, invoiceTotal, amountPaid, dedupeJobsByInvoiceNo, normalizeCustomer } from "./customers.js";
 import {
   normalizePayments,
   normalizePaymentMethod,
@@ -427,10 +427,26 @@ export function buildCustomerTransactions(jobs, { filter = "all", sort = "new" }
     }
   }
 
-  // Attach best invoice suggestions for unlinked payments (uses full customer job set).
+  // One pass by customer name. jobsForCustomerKey per payment scanned the
+  // whole book and made company History take seconds.
+  const jobsByCustomer = new Map();
+  for (const j of liveJobs) {
+    const names = new Set();
+    for (const raw of [j?.customer, j?.businessName, j?.personName]) {
+      const n = normalizeCustomer(raw);
+      if (n) names.add(n);
+    }
+    for (const n of names) {
+      const hit = jobsByCustomer.get(n);
+      if (hit) hit.push(j);
+      else jobsByCustomer.set(n, [j]);
+    }
+  }
   for (const row of rows) {
     if (row.kind !== "payment" || !row.unlinked) continue;
-    row.applySuggestion = suggestInvoiceForPayment(liveJobs, row.job, row.payment);
+    const name = normalizeCustomer(row.job?.customer || row.job?.businessName || "");
+    const subset = name ? jobsByCustomer.get(name) || [] : [];
+    row.applySuggestion = suggestInvoiceForPayment(subset, row.job, row.payment);
   }
 
   // Global payment dedupe (same inv + amount + ref + date across job clones).

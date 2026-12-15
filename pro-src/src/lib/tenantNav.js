@@ -11,6 +11,7 @@
 // neither    — core surface, always on for every tenant
 
 import { isInternal, isModuleEnabled } from "./tenantConfig.js";
+import { isHelenEnabled } from "./helen.js";
 
 /**
  * Every nav destination, in sidebar order.
@@ -36,6 +37,10 @@ export const NAV_ITEMS = [
   { to: "/reminders", label: "Reminders", ic: "🔔", primary: true },
   // Company-wide ledger — desktop sidebar + More (not mobile primary; bar is full)
   { to: "/history", label: "History", ic: "📜" },
+  // Helen test tab — only when VITE_HELEN=1 (preview). Not a mobile primary.
+  ...(isHelenEnabled()
+    ? [{ to: "/helen", label: "Helen", ic: "📞" }]
+    : []),
   { to: "/time", label: "Time", ic: "⏱️", module: "crew" },
   { to: "/projects", label: "Requisition", ic: "📋", module: "requisitions" },
   { to: "/company", label: "Company", ic: "📊", module: "reports" },
@@ -58,6 +63,7 @@ export const ROUTE_PATHS = {
   "/today": ["/today"],
   "/reminders": ["/reminders"],
   "/history": ["/history"],
+  "/helen": ["/helen"],
   "/time": ["/time"],
   "/projects": ["/projects", "/projects/:projectId"],
   "/permits": ["/permits"],

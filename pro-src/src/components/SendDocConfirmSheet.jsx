@@ -17,6 +17,13 @@ import {
   selectedAttachmentRows,
 } from "../lib/sendAttachmentOptions.js";
 import { DOC_SOURCE_LOCAL } from "../lib/docSource.js";
+import EstimatePayNowPicker from "./EstimatePayNowPicker.jsx";
+import {
+  applyEstimateSendDeposit,
+  filingFeeReady,
+  isFullPayLine,
+  namedEstimateLines,
+} from "../lib/estimateDeposit.js";
 
 export default function SendDocConfirmSheet({
   job,
@@ -58,6 +65,12 @@ export default function SendDocConfirmSheet({
     [job, kind]
   );
   const [attKeys, setAttKeys] = useState(() => new Set(defaultAttachmentKeys(attachmentOptions)));
+  const estimateLines = kind === "estimate" ? namedEstimateLines(job?.estimateLines) : [];
+  const [payPcts, setPayPcts] = useState(() =>
+    estimateLines.map((ln) => (isFullPayLine(ln) ? 100 : 50))
+  );
+  const [filingFee, setFilingFee] = useState({ mode: "off", amount: "" });
+  const filingBlocked = kind === "estimate" && !filingFeeReady(filingFee, estimateLines);
   // job re-renders on every poll; only newly appearing options get their
   // default applied — never reset the user's manual unchecks.
   const seenAttKeysRef = useRef(new Set(attachmentOptions.map((o) => o.key)));
@@ -198,6 +211,22 @@ export default function SendDocConfirmSheet({
         />
       </Fld>
 
+      {kind === "estimate" ? (
+        <EstimatePayNowPicker
+          lines={estimateLines}
+          pcts={payPcts}
+          onPct={(i, n) =>
+            setPayPcts((prev) => {
+              const next = prev.slice();
+              next[i] = n;
+              return next;
+            })
+          }
+          filingFee={filingFee}
+          onFilingFee={setFilingFee}
+        />
+      ) : null}
+
       <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 mb-3 text-sm space-y-1.5" data-testid="send-confirm-meta">
         <div>
           <span className="font-semibold text-slate-700">Attachment: </span>
@@ -261,14 +290,25 @@ export default function SendDocConfirmSheet({
       <button
         type="button"
         className="btn-brand w-full mb-2"
-        disabled={!ok || busy}
-        onClick={() =>
-          onApprove?.(
-            attachmentOptions.length
-              ? { ...model, attachmentRows: selectedAttachmentRows(attachmentOptions, attKeys) }
-              : model
-          )
-        }
+        disabled={!ok || busy || filingBlocked}
+        onClick={() => {
+          const estimateDeposit =
+            kind === "estimate"
+              ? { pcts: payPcts, filingFee }
+              : undefined;
+          const estimateLinesOut =
+            kind === "estimate"
+              ? applyEstimateSendDeposit(job?.estimateLines, estimateDeposit)
+              : undefined;
+          const payload = {
+            ...model,
+            ...(attachmentOptions.length
+              ? { attachmentRows: selectedAttachmentRows(attachmentOptions, attKeys) }
+              : {}),
+            ...(estimateDeposit ? { estimateDeposit, estimateLines: estimateLinesOut } : {}),
+          };
+          onApprove?.(payload);
+        }}
         data-testid="send-confirm-approve"
       >
         {busy ? "Sending…" : error ? "↻ Retry send" : "✓ Approve & send"}

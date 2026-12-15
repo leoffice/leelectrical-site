@@ -1514,10 +1514,33 @@ export function buildRenewNoticeCtaUrl({
   return u.toString();
 }
 
+/** Packed CTA id from permitCache: `p:PERMITNO|a:address` (customer devices have no staff cache). */
+export function parsePackedPermitScenarioId(scenarioId = "") {
+  const want = String(scenarioId || "").trim();
+  const m = want.match(/^p:([^|]+)\|a:(.+)$/i);
+  if (!m) return null;
+  const permitNo = m[1].trim();
+  const address = m[2].trim();
+  if (!permitNo || !address) return null;
+  return {
+    id: want,
+    displayCustomer: "Customer",
+    address,
+    permitNo,
+    fee: PERMIT_RENEW_FEE,
+    real: true,
+    realTest: true,
+    realEmail: "",
+    matchedCustomer: false,
+  };
+}
+
 /** Resolve ready scenario by id (CTA query / history). */
 export function renewScenarioById(scenarioId = "") {
   const want = String(scenarioId || "").trim();
   if (!want) return RENEW_HAMPTON_SCENARIO;
+  const packed = parsePackedPermitScenarioId(want);
+  if (packed) return packed;
   const ready = READY_RENEW_SCENARIOS.find((s) => s.id === want);
   if (ready) return ready;
   if (want === "hampton-yossi" || /^hampton/i.test(want)) return RENEW_HAMPTON_SCENARIO;

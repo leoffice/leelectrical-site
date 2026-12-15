@@ -11,6 +11,7 @@ import {
   JOBS_KEY,
   STATE_KEY,
   buildDepositJobFromPayload,
+  isFullPayLine,
   createInvoicePayloadFromJob,
   depositInvoiceNo,
   isEstimatePayload,
@@ -250,7 +251,11 @@ async function handleDeposit(code, record, body) {
     includePaymentLink: true,
     pdfB64,
     filename: `Invoice_${invoiceNo}_Deposit.pdf`,
-    message: `Thank you for approving estimate #${estNo}. This is your ${depositPct}% deposit invoice — pay online with the button below.`,
+    message: `Thank you for approving estimate #${estNo}. This is your ${
+      (job.invoiceLines || []).some(isFullPayLine)
+        ? "deposit invoice (chosen items, including the filing fee if selected, at 100%)"
+        : depositPct + "% deposit invoice"
+    } — pay online with the button below.`,
     subject: `Deposit Invoice #${invoiceNo} from BLZ Electric Inc.`,
     officeOnly: body.officeOnly === true || body.officeOnly === 1,
   });

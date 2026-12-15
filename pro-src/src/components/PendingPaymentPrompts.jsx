@@ -1,8 +1,9 @@
 // Login notices for customer pay-page check photos (and bank Zelle alerts).
-// Levi: see picture → zoom → Autofill → correct → Approve → stages payment on the job.
+// Levi: see picture → zoom → Autofill → correct → Recommend to apply (Office applies; card does not mark paid).
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useStore, useStoreData } from "../state/store.jsx";
-import { appendPayment, normalizePayments, removePayment } from "../lib/payments.js";
+import { normalizePayments } from "../lib/payments.js";
 import { analyzePaymentImage, compressImageForVision, fileToBase64 } from "../lib/paymentVision.js";
 import {
   hasStrongPaymentAutofill,
@@ -143,7 +144,7 @@ function paymentSnoozeKey(item) {
 function isOpenPaymentNotice(p) {
   if (!p) return false;
   const s = String(p.status || "pending");
-  if (s === "dismissed" || s === "acked") return false;
+  if (s === "dismissed" || s === "acked" || s === "recommended") return false;
   // Explicit Approve (incl. reassignment to Sima etc.) always closes — Levi 2026-08-05 bounce bug.
   // Must check before autoApplied sticky, or "approved" + autoApplied keeps popping forever.
   if (s === "approved") return false;
@@ -236,6 +237,7 @@ export default function PendingPaymentPrompts() {
   const { jobs, loading } = useStoreData();
   // saveAll (not syncNow): approve must persist payments + queue QuickBooks record.
   const { patchJob, showToast, saveAll, appendPaymentVisionFeedback, getPaymentVisionLearning } = useStore();
+  const nav = useNavigate();
   const [systemItems, setSystemItems] = useState([]);
   const [current, setCurrent] = useState(null);
   const [amt, setAmt] = useState("");
@@ -374,11 +376,25 @@ export default function PendingPaymentPrompts() {
       if (k) setClosedKeys((prev) => new Set([...prev, k]));
       const now = Date.now();
       // Approve counts as done so reassignment + save cannot bounce back (Levi 2026-08-05 Sima).
-      const done = status === "acked" || status === "dismissed" || status === "approved";
+      const done = status === "acked" || status === "dismissed" || status === "approved" || status === "recommended";
       const conf = String(item.confirmationNumber || item.ref || item.checkNumber || "").trim();
-      if (done) {
+      if (done && status !== "recommended") {
         // Null on *every* job that still has this notice — Sima reassign left a copy on Marozov.
         clearNoticeFromAllJobs(jobs, item, patchJob);
+      } else if (status === "recommended" && item.jobId) {
+        const key = item.kind === "zelle" ? "pendingZellePayment" : "pendingCheckPayment";
+        clearNoticeFromAllJobs(jobs, item, patchJob);
+        patchJob(item.jobId, {
+          [key]: {
+            ...(item.job?.[key] || item),
+            ...item,
+            status: "recommended",
+            jobId: item.jobId,
+            resolvedAt: now,
+            recommendedAt: item.recommendedAt || now,
+            autoApplied: false,
+          },
+        });
       } else if (item.jobId) {
         const key = item.kind === "zelle" ? "pendingZellePayment" : "pendingCheckPayment";
         patchJob(item.jobId, {
@@ -410,7 +426,7 @@ export default function PendingPaymentPrompts() {
           if (sealed) continue;
           out.push({
             ...x,
-            status: done ? (status === "dismissed" ? "dismissed" : "acked") : status,
+            status: done ? (status === "dismissed" ? "dismissed" : status === "recommended" ? "recommended" : status === "approved" ? "approved" : "acked") : status,
             ackedAt: done ? now : x.ackedAt || null,
             resolvedAt: now,
             autoApplied: false,
@@ -424,7 +440,7 @@ export default function PendingPaymentPrompts() {
             confirmationNumber: conf || item.confirmationNumber || "",
             ref: conf || item.ref || "",
             amount: item.amount,
-            status: status === "dismissed" ? "dismissed" : "acked",
+            status: status === "dismissed" ? "dismissed" : status === "recommended" ? "recommended" : status === "approved" ? "approved" : "acked",
             ackedAt: now,
             resolvedAt: now,
             autoApplied: false,
@@ -594,13 +610,12 @@ export default function PendingPaymentPrompts() {
     return ranked;
   }, [jobs, current, dAmt, dMemo, dPickQuery, pickJobId]);
 
-  const onApprove = async () => {
-    if (!current) return;
+  const resolveSelectedJob = () => {
+    if (!current) return null;
     let job =
       (pickJobId && (jobs || []).find((j) => String(j.id) === String(pickJobId))) ||
       current.job ||
       (jobs || []).find((j) => String(j.id) === String(current.jobId));
-    // Fall back: match invoice # when the system queue has no hard job id.
     if (!job && current.invoiceNo) {
       const inv = String(current.invoiceNo).trim();
       job = (jobs || []).find(
@@ -609,6 +624,13 @@ export default function PendingPaymentPrompts() {
           String(j.estimateNo || "").trim() === inv
       );
     }
+    return job || null;
+  };
+
+  /** Stage match for Office — never appendPayment / mark paid / write QBO from this card. */
+  const onRecommend = async () => {
+    if (!current) return;
+    const job = resolveSelectedJob();
     if (!job) {
       showToast("Pick a customer / invoice first — search below");
       return;
@@ -622,36 +644,7 @@ export default function PendingPaymentPrompts() {
     try {
       const method = current.kind === "zelle" ? "Zelle" : "Check";
       const payRef = String(ref || "").trim();
-      // If suggestion pointed at the wrong job (auto-apply / weak match), pull that payment off first.
-      const prevJobId = String(current.jobId || current.job?.id || "").trim();
-      if (prevJobId && String(prevJobId) !== String(job.id)) {
-        const prevJob =
-          (jobs || []).find((j) => String(j.id) === prevJobId) || current.job || null;
-        if (prevJob) {
-          const confs = new Set(
-            [payRef, current.confirmationNumber, current.ref, current.checkNumber]
-              .map((x) => String(x || "").trim())
-              .filter(Boolean)
-          );
-          const existing = normalizePayments(prevJob).find((p) => {
-            const r = String(p.ref || p.confirmationNumber || p.checkNumber || "").trim();
-            return r && confs.has(r);
-          });
-          if (existing?.id) {
-            const cleared = removePayment(prevJob, existing.id, {
-              reason: "Reassigned from payment notice",
-            });
-            const clearKey =
-              method === "Zelle" ? "pendingZellePayment" : "pendingCheckPayment";
-            patchJob(prevJob.id, { ...cleared, [clearKey]: null });
-          } else {
-            const clearKey =
-              method === "Zelle" ? "pendingZellePayment" : "pendingCheckPayment";
-            patchJob(prevJob.id, { [clearKey]: null });
-          }
-        }
-      }
-      // Train the reader from Levi's fixes before saving payment.
+      const clearKey = method === "Zelle" ? "pendingZellePayment" : "pendingCheckPayment";
       try {
         const entry = buildPaymentVisionLearningEntry({
           kind: method === "Zelle" ? "zelle" : "check",
@@ -671,63 +664,57 @@ export default function PendingPaymentPrompts() {
         });
         if (entry) await appendPaymentVisionFeedback?.(entry);
       } catch {
-        /* never block approve */
+        /* never block recommend */
       }
-      // Already on the chosen job from a correct auto-apply — don't double-book the same conf.
-      const alreadyOnJob =
-        payRef &&
-        normalizePayments(job).some(
-          (p) => String(p.ref || p.confirmationNumber || "").trim() === payRef
-        );
-      const noteBits = [
-        method,
-        payRef ? (method === "Check" ? `Check #${payRef}` : `ref ${payRef}`) : "",
-        memo ? `memo ${memo}` : "",
-        current.proofKey ? `proof:${current.proofKey}` : "",
-        deposit ? `Deposit: ${deposit}` : "",
-        "Approved from pay-page notice",
-      ].filter(Boolean);
-      const patch = alreadyOnJob
-        ? {
-            paid: job.paid,
-            openBalance: job.openBalance,
-          }
-        : appendPayment(job, {
-            amount: payAmt,
-            method,
-            ref: payRef,
-            date: dt || todayStr(),
-            note: noteBits.join(" · "),
-            depositTo: deposit || undefined,
-            paymentProofName: current.fileName || current.proofKey || undefined,
-            paymentAutofilled: Boolean(autofillDone),
-            zelleVerified: method === "Zelle" ? Boolean(payRef) : undefined,
-          });
-      const clearKey = method === "Zelle" ? "pendingZellePayment" : "pendingCheckPayment";
-      // Clear pending field entirely — do not leave approved+autoApplied sticky (Sima bounce).
-      patchJob(job.id, {
-        ...patch,
-        [clearKey]: null,
-      });
-      await clearPending(current, "acked");
+      const recommendedAt = Date.now();
+      const draft = {
+        ...current,
+        status: "recommended",
+        amount: payAmt,
+        confirmationNumber: payRef || current.confirmationNumber || "",
+        ref: payRef || current.ref || "",
+        memo: memo || current.memo || "",
+        date: dt || todayStr(),
+        depositTo: deposit || current.depositTo || "",
+        jobId: job.id,
+        invoiceNo: job.invoiceNo || current.invoiceNo || "",
+        customer: job.customer || current.customer || "",
+        suggestedJobId: job.id,
+        recommendedAt,
+        autoApplied: false,
+      };
+      clearNoticeFromAllJobs(jobs, current, patchJob);
+      patchJob(job.id, { [clearKey]: draft });
+      await clearPending({ ...draft, job }, "recommended");
       setCurrent(null);
-      // Persist + queue record_payment (same path as job Payment tab Save & sync).
-      try {
-        await saveAll?.();
-        showToast(
-          patch.paid
-            ? "Marked paid and saved — QuickBooks catches up in the background · fixes train the reader"
-            : `Partial payment approved (${fmt$(payAmt)}) — saved · fixes train the reader`
-        );
-      } catch {
-        showToast(
-          patch.paid
-            ? "Marked paid — tap Save & sync so QuickBooks catches up"
-            : `Partial payment staged (${fmt$(payAmt)}) — tap Save & sync to finish`
-        );
-      }
+      showToast("Recommended to apply — not marked paid (Office applies)");
+    } catch (err) {
+      showToast(err?.message || "Could not save recommendation");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const onOpenInvoice = () => {
+    const job = resolveSelectedJob();
+    if (!job?.id) {
+      showToast("Pick a customer / invoice first");
+      return;
+    }
+    setCurrent(null);
+    nav("/job/" + encodeURIComponent(job.id));
+  };
+
+  const onOpenProof = () => {
+    const url = String(current?.proofUrl || "").trim();
+    if (!url) {
+      showToast("No payment proof photo on this notice");
+      return;
+    }
+    try {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      showToast("Could not open proof");
     }
   };
 
@@ -1123,18 +1110,36 @@ export default function PendingPaymentPrompts() {
             <button
               type="button"
               className="btn bg-brand text-white w-full font-bold"
-              onClick={onApprove}
+              onClick={onRecommend}
               disabled={busy || (!selectedJob && !pickJobId)}
-              data-testid="pending-payment-approve"
+              data-testid="pending-payment-recommend"
             >
               {busy
                 ? "Saving…"
                 : !selectedJob && !pickJobId
-                  ? "Apply to selected invoice"
-                  : suggestionChanged
-                    ? "Approve on selected invoice"
-                    : "Approve payment"}
+                  ? "Pick an invoice to recommend"
+                  : "Recommend to apply payment"}
             </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn-ghost flex-1 text-sm"
+                onClick={onOpenInvoice}
+                disabled={busy || (!selectedJob && !pickJobId)}
+                data-testid="pending-payment-open-invoice"
+              >
+                Open invoice
+              </button>
+              <button
+                type="button"
+                className="btn-ghost flex-1 text-sm"
+                onClick={onOpenProof}
+                disabled={busy || !current?.proofUrl}
+                data-testid="pending-payment-open-proof"
+              >
+                Open proof
+              </button>
+            </div>
             <button
               type="button"
               className="btn-ghost w-full text-sm"

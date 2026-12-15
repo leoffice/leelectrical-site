@@ -315,9 +315,11 @@ describe("7. follow-up card + payment reminder + notes", () => {
     expect(screen.getByTestId("savebar")).toBeInTheDocument();
 
     await user.click(within(pane).getByText("🔔 Send customer a payment reminder…"));
+    expect(screen.getByTestId("reminder-tone")).toHaveTextContent("Polite");
     const msg = screen.getByLabelText("Reminder message");
     expect(msg.value).toContain("Hi Peretz");
-    expect(msg.value).toContain("#251841");
+    expect(msg.value).toContain("251841");
+    expect(msg.value).toContain("friendly reminder");
     await user.click(screen.getByText("🔔 Send via Dispatch"));
     await waitFor(() => expect(srv.enqueued("send_reminder")).toHaveLength(1));
     const cmd = srv.enqueued("send_reminder")[0];
@@ -325,6 +327,11 @@ describe("7. follow-up card + payment reminder + notes", () => {
     expect(cmd.idempotencyKey).toBe("rem:J-1:" + todayStr());
     expect(cmd.payload.email).toBe("p@x.com");
     expect(cmd.payload.invoiceNo).toBe("251841");
+    expect(cmd.payload.template).toBe("polite");
+    expect(cmd.payload.master).toBe(false);
+    expect(cmd.payload.officeOnly).toBe(true);
+    expect(cmd.payload.deliverTo).toBe("office@leelectrical.us");
+    expect(cmd.payload.html).toContain("background-color:#cde1d6");
     expect(cmd.payload.message).toContain("Hi Peretz");
     // reminder also logged to history
     expect(await within(pane).findByText("Payment reminder queued")).toBeInTheDocument();

@@ -3,6 +3,7 @@
 import { parseAmount, fmt$ } from "./format.js";
 import { functionsBase } from "./functionsBase.js";
 import { progressBillLines } from "./progressBilling.js";
+import { depositBillLines, depositHasFullPayLine } from "./estimateDeposit.js";
 import { lineAmount, linesTotal } from "./qboDoc.js";
 import { buildEstimatePdfFromJob, buildInvoicePdfFromJob } from "./invoicePdf.js";
 import { resolveBillToAddress } from "./docBillTo.js";
@@ -163,7 +164,7 @@ export function depositPctFromPayload(data) {
 export function depositAmountFromPayload(data, pct) {
   const p = pct != null ? pct : depositPctFromPayload(data);
   if (Array.isArray(data?.lines) && data.lines.length) {
-    const lines = progressBillLines(data.lines, p);
+    const lines = depositBillLines(data.lines, p);
     return lines.reduce((s, ln) => s + lineAmount(ln), 0);
   }
   const total = parseAmount(data?.a) || parseAmount(String(data?.t || "").replace(/[$,]/g, ""));
@@ -174,7 +175,7 @@ export function buildDepositInvoiceJob(data, { depositPct, invoiceNo } = {}) {
   const pct = depositPct != null ? depositPct : depositPctFromPayload(data);
   const estNo = estimateDocNo(data);
   const invNo = String(invoiceNo || `D-${estNo || Date.now().toString().slice(-8)}`).trim();
-  const lines = progressBillLines(data?.lines || [], pct);
+  const lines = depositBillLines(data?.lines || [], pct);
   const total = lines.reduce((s, ln) => s + lineAmount(ln), 0);
   return {
     id: String(data?.j || "").trim(),
@@ -240,11 +241,16 @@ export async function postEstimateAction({ code, action, pdfB64, invoiceNo, depo
   return data;
 }
 
-export function formatDepositCta(amount, pct = 50) {
+export function formatDepositCta(amount, pct = 50, opts = {}) {
   const a = typeof amount === "number" ? amount : parseAmount(amount);
+  // Mixed: some lines (filing fee) chosen at 100%, rest at the deposit %.
+  if (opts.mixed) {
+    if (a > 0) return `Generate deposit invoice (${fmt$(a)}) — chosen items at 100%`;
+    return "Generate deposit invoice — chosen items at 100%";
+  }
   if (a > 0) return `Generate Invoice with ${pct}% Deposit (${fmt$(a)})`;
   return `Generate Invoice with ${pct}% Deposit`;
 }
 
 // re-export for tests
-export { linesTotal, progressBillLines };
+export { linesTotal, progressBillLines, depositHasFullPayLine };

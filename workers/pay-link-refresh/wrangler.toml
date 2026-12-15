@@ -1,0 +1,22 @@
+name = "le-pay-link-refresh"
+main = "src/index.mjs"
+compatibility_date = "2024-10-01"
+compatibility_flags = ["nodejs_compat"]
+account_id = "10814e112c804139472eef626faf73e5"
+workers_dev = true
+
+# Public pay links. More specific than le-agent-key-gate's functions/* route,
+# so the customer page and /pay/:code both refresh from the live overlay.
+routes = [
+  { pattern = "leelectrical.us/pay/*", zone_name = "leelectrical.us" },
+  { pattern = "www.leelectrical.us/pay/*", zone_name = "leelectrical.us" },
+  { pattern = "leelectrical.us/.netlify/functions/pay-link*", zone_name = "leelectrical.us" },
+  { pattern = "www.leelectrical.us/.netlify/functions/pay-link*", zone_name = "leelectrical.us" },
+]
+
+[vars]
+STORAGE_BACKEND = "cloudflare"
+
+[[kv_namespaces]]
+binding = "LE_KV"
+id = "81063e3fc8504dd998a644add2ac9935"

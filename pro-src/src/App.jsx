@@ -28,6 +28,7 @@ const Company = React.lazy(() => import("./views/Company.jsx"));
 const Settings = React.lazy(() => import("./views/Settings.jsx"));
 const Archive = React.lazy(() => import("./views/Archive.jsx"));
 const Permits = React.lazy(() => import("./views/Permits.jsx"));
+const Helen = React.lazy(() => import("./views/Helen.jsx"));
 const TransactionHistory = React.lazy(() => import("./views/TransactionHistory.jsx"));
 
 // Internal-only views (Dev, and Build = /progress) are lazy so they are
@@ -66,6 +67,8 @@ import { LiveEditProvider } from "./components/LiveEditProvider.jsx";
 import LiveEditBar from "./components/LiveEditBar.jsx";
 import DevModeOverlay from "./components/DevModeOverlay.jsx";
 import InstallAppBanner from "./components/InstallAppBanner.jsx";
+import HelenDock from "./components/HelenDock.jsx";
+import { isHelenEnabled } from "./lib/helen.js";
 import AppBackHandler from "./components/AppBackHandler.jsx";
 import { docConfirmMessage } from "./lib/docConfirm.js";
 import NewJobFlow from "./components/NewJobFlow.jsx";
@@ -102,6 +105,9 @@ const ROUTE_ELEMENTS = {
   "/company": <Company />,
   "/settings": <Settings />,
   "/permits": <Permits />,
+  ...(typeof isHelenEnabled === "function" && isHelenEnabled()
+    ? { "/helen": <Helen /> }
+    : {}),
   "/progress": <Progress />,
   "/dev": <Dev />,
   "/archive": <Archive />,
@@ -506,6 +512,7 @@ export default function App() {
 
         {assistantOk ? <ChatBubble /> : null}
         <VoiceFlowBubble />
+        <HelenDock />
         <NewJobFlow />
         <ApprovalWatcher />
         <DocConfirmWatcher />

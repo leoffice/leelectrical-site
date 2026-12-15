@@ -14,6 +14,7 @@ import {
   sendEmailDiffersFromCustomer,
 } from "../lib/sendDocConfirm.js";
 import DocEmailComposeSheet from "./DocEmailComposeSheet.jsx";
+import { applyEstimateSendDeposit } from "../lib/estimateDeposit.js";
 import { defaultQboItems, filterQboItems } from "../data/qboItems.js";
 import ServiceAddressField from "./ServiceAddressField.jsx";
 import AddressAutocompleteField from "./AddressAutocompleteField.jsx";
@@ -1916,10 +1917,14 @@ export default function DocBuilderSheet({
       const keepOnCustomer = !!(emailTo && (!differs || policy === EMAIL_POLICY_KEEP));
       const savedEmail = keepOnCustomer ? emailTo : job.email || "";
       const activeJob = { ...job, id: jobId, email: savedEmail };
+      const linesForSave =
+        kind === "estimate" && opts.estimateDeposit
+          ? applyEstimateSendDeposit(valid, opts.estimateDeposit)
+          : valid;
       const { jobPatch, commands } = planDocSaveSync(activeJob, {
         kind,
         mode,
-        lines: valid,
+        lines: linesForSave,
         serviceAddress,
         apartment,
         progressPct: progressPctEdit || progressPct,
@@ -2717,6 +2722,7 @@ export default function DocBuilderSheet({
           }
           initialIncludePayLink={includePayLinkSeed}
           attachmentOptions={sendAttachmentOptions()}
+          lines={kind === "estimate" ? lines : []}
           qboOn={qboOn}
           saving={saving}
           onClose={() => {

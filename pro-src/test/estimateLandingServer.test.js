@@ -46,4 +46,20 @@ describe("estimateLanding server helpers", () => {
     expect(cmd.progressBilling).toBe(true);
     expect(cmd.lines[0].qty).toBe(1);
   });
+
+  it("filing fee stays at 100% when other lines deposit at 50%", () => {
+    const mixed = {
+      ...payload,
+      lines: [
+        { itemName: "Work", description: "Work", qty: 1, unitPrice: 4000 },
+        { itemName: "Service Upgrade:Filing permit", description: "Filing fees", qty: 1, unitPrice: 1800, dp: 100, payFull: 1 },
+      ],
+    };
+    const lines = progressBillLines(mixed.lines, 50);
+    expect(lines[0].amount).toBe(2000);
+    expect(lines[1].amount).toBe(1800);
+    expect(lines[1].qty).toBe(1);
+    const job = buildDepositJobFromPayload(mixed, { depositPct: 50 });
+    expect(job.amount).toBe(3800);
+  });
 });

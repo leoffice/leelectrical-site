@@ -5,6 +5,7 @@ import { DOC_SOURCE_LOCAL, DOC_SOURCE_QBO } from "./docSource.js";
 import { activeTenantConfig, productName } from "./tenantBranding.js";
 import { isChangeOrderJob } from "./changeOrder.js";
 import { normalizeEmail } from "./customers.js";
+import { jobHasPartialService, withConedRefundInstructions } from "./partialService.js";
 
 const s = (v) => (v == null ? "" : String(v).trim());
 
@@ -184,7 +185,13 @@ export function defaultDocEmailBody(job, kind, { withPay = false, payUrl = "" } 
     brand(),
     activeTenantConfig().profile?.website || ""
   );
-  return lines.join("\n");
+  let body = lines.join("\n");
+  // Con Ed service-call item (Partial Service, 8 Coned Service, temporary bridge)
+  // → refund instructions in the email body only. Never on the PDF.
+  if (kind === "invoice" && jobHasPartialService(job)) {
+    body = withConedRefundInstructions(body);
+  }
+  return body;
 }
 
 /** Attachment filename shown on the confirm sheet. */

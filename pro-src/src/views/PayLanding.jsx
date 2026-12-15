@@ -37,6 +37,7 @@ import {
   buildEstimatePdfBlobFromPayload,
   buildInvoicePdfBlobFromPayload,
   depositAmountFromPayload,
+  depositHasFullPayLine,
   depositPctFromPayload,
   estimateDocNo,
   formatDepositCta,
@@ -977,7 +978,7 @@ export default function PayLanding() {
                 ? `Deposit invoice #${depositDone.invoiceNo} ready`
                 : estBusy === "deposit"
                 ? "Creating deposit invoice…"
-                : formatDepositCta(depositAmt, depositPct)}
+                : formatDepositCta(depositAmt, depositPct, { mixed: depositHasFullPayLine(data?.lines) })}
             </button>
           </div>
 

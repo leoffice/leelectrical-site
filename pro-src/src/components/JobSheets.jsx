@@ -120,6 +120,7 @@ import Toggle from "./Toggle.jsx";
 import SubCompanySection from "./SubCompanySection.jsx";
 import DocSourcePicker from "./DocSourcePicker.jsx";
 import SendDocConfirmSheet from "./SendDocConfirmSheet.jsx";
+import { applyEstimateSendDeposit } from "../lib/estimateDeposit.js";
 import {
   DOC_SOURCE_LOCAL,
   DOC_SOURCE_QBO,
@@ -131,7 +132,8 @@ import {
   sendDocOnlyLabel,
 } from "../lib/docSource.js";
 import { docSendStatusLine } from "../lib/docSendStatus.js";
-import { tenantCalendarAccount, tenantSignOff } from "../lib/tenantBranding.js";
+import { tenantCalendarAccount } from "../lib/tenantBranding.js";
+import { autoReminderDraft, reminderQueuePayload } from "../lib/paymentReminderEmail.js";
 import { beginPromptWorkPause } from "../lib/followUpReminders.js";
 import { isQuickbooksDocsEnabled, isQuickbooksEnabled, resolveDocSource } from "../lib/qboEnabled.js";
 import { functionsBase } from "../lib/functionsBase.js";
@@ -153,6 +155,17 @@ export const PAY_METHODS = ["Cash", "Credit card", "Zelle", "ACH", "Other"];
 export function useDoSend() {
   const { enqueue, logSend, showToast, api, patchAndSave } = useStore();
   return async (job, kind, opts = {}) => {
+    if (kind === "estimate" && opts.estimateDeposit) {
+      const nextLines = applyEstimateSendDeposit(job?.estimateLines, opts.estimateDeposit);
+      if (nextLines !== job?.estimateLines) {
+        job = { ...job, estimateLines: nextLines };
+        try {
+          void patchAndSave(job.id, { estimateLines: nextLines });
+        } catch {
+          /* send still carries the chosen percents */
+        }
+      }
+    }
     const no = kind === "invoice" ? job.invoiceNo : job.estimateNo;
     const email = (opts.email || job.email || "").trim();
     if (!email || !email.includes("@")) {
@@ -4244,6 +4257,7 @@ export function DocSheet({ job, kind, onClose, onEdit, onConvert, onSync }) {
             subject: model.subject,
             emailPolicy: model.emailPolicy,
             attachmentRows: model.attachmentRows,
+            estimateDeposit: model.estimateDeposit,
           });
           if (result?.ok) {
             await afterSendApprovedClose({ ok: true, onClose });
@@ -5098,15 +5112,18 @@ export function CustEditSheet({ job, onClose }) {
 /* ---------- 7. Payment reminder ---------- */
 export function ReminderSheet({ job, onClose }) {
   const { enqueue, logSend, showToast } = useStore();
-  const [msg, setMsg] = useState(
-    `Hi ${(job.customer || "").split(" ")[0]}, just a friendly reminder about your ${
-      job.title || "job"
-    } (invoice ${job.invoiceNo ? "#" + job.invoiceNo : "pending"}). Please let us know if you have any questions. ${tenantSignOff()}`
-  );
+  const plan = useMemo(() => autoReminderDraft(job, todayStr()), [job]);
+  const draft = plan.draft;
+  const toneLine = draft.tone === "firm" ? "Firm — over 30 days" : "Polite — up to 30 days";
   return (
     <Sheet title={"Payment reminder — " + (job.customer || "")} onClose={onClose}>
+      <p className="text-sm font-bold text-slate-700 mb-1" data-testid="reminder-tone">{toneLine}</p>
+      <p className="text-sm text-slate-600 mb-3" data-testid="reminder-box">{draft.boxLabel}</p>
+      <Fld label="Subject">
+        <input className="input" readOnly value={draft.subject} aria-label="Reminder subject" />
+      </Fld>
       <Fld label="Message">
-        <textarea className="input min-h-[96px]" value={msg} onChange={(e) => setMsg(e.target.value)} aria-label="Reminder message" />
+        <textarea className="input min-h-[96px]" readOnly value={draft.text} aria-label="Reminder message" />
       </Fld>
       <button
         className="btn-brand w-full"
@@ -5114,19 +5131,19 @@ export function ReminderSheet({ job, onClose }) {
           enqueue(
             "send_reminder",
             job.id,
-            { email: job.email || "", invoiceNo: job.invoiceNo || "", message: msg },
+            reminderQueuePayload(job, todayStr()),
             "judgment",
             "rem:" + job.id + ":" + todayStr()
           );
           logSend(job.id, "Payment reminder queued");
-          showToast("Reminder queued — watch Activity");
+          showToast("Reminder queued for review. Customer mail is off.");
           onClose();
         }}
       >
         🔔 Send via Dispatch
       </button>
       <p className="text-[11px] text-slate-400 text-center mt-2">
-        Goes to Dispatch for review/send — status shows in Activity.
+        Approved design, queued for review. Nothing goes to the customer while the master is off.
       </p>
     </Sheet>
   );

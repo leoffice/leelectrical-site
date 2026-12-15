@@ -12,6 +12,12 @@ import {
   defaultAttachmentKeys,
 } from "../lib/sendAttachmentOptions.js";
 import { DOC_SOURCE_LOCAL, DOC_SOURCE_QBO } from "../lib/docSource.js";
+import EstimatePayNowPicker from "./EstimatePayNowPicker.jsx";
+import {
+  filingFeeReady,
+  isFullPayLine,
+  namedEstimateLines,
+} from "../lib/estimateDeposit.js";
 
 export default function DocEmailComposeSheet({
   kind = "invoice",
@@ -21,6 +27,7 @@ export default function DocEmailComposeSheet({
   initialIncludePayLink = false,
   attachmentOptions = [],
   attachmentName = "",
+  lines = [],
   qboOn = false,
   saving = false,
   onClose,
@@ -30,6 +37,12 @@ export default function DocEmailComposeSheet({
   const [message, setMessage] = useState(initialMessage || "");
   const [emailPolicy, setEmailPolicy] = useState("");
   const [includePayLink, setIncludePayLink] = useState(!!initialIncludePayLink);
+  const estimateLines = kind === "estimate" ? namedEstimateLines(lines) : [];
+  const [payPcts, setPayPcts] = useState(() =>
+    (kind === "estimate" ? namedEstimateLines(lines) : []).map((ln) => (isFullPayLine(ln) ? 100 : 50))
+  );
+  const [filingFee, setFilingFee] = useState({ mode: "off", amount: "" });
+  const filingBlocked = kind === "estimate" && !filingFeeReady(filingFee, estimateLines);
   // Levi 2026-08-12: choose per send WHICH attachments ride along — anything
   // attached through the estimate, the job info, or the invoice shows up here
   // with its own checkbox. Approved letters and opted-in files start checked.
@@ -67,6 +80,7 @@ export default function DocEmailComposeSheet({
     includeAttachments: attKeys.size > 0,
     attachmentKeys: Array.from(attKeys),
     emailPolicy: emailPolicy || (differs ? "" : EMAIL_POLICY_ONCE),
+    ...(kind === "estimate" ? { estimateDeposit: { pcts: payPcts, filingFee } } : {}),
   });
 
   return (
@@ -157,6 +171,21 @@ export default function DocEmailComposeSheet({
             data-testid="doc-send-message"
           />
         </Fld>
+        {kind === "estimate" ? (
+          <EstimatePayNowPicker
+            lines={estimateLines}
+            pcts={payPcts}
+            onPct={(i, n) =>
+              setPayPcts((prev) => {
+                const next = prev.slice();
+                next[i] = n;
+                return next;
+              })
+            }
+            filingFee={filingFee}
+            onFilingFee={setFilingFee}
+          />
+        ) : null}
         {kind === "invoice" ? (
           <label className="flex items-center gap-2 mb-3 cursor-pointer" data-testid="doc-pay-link-toggle">
             <input
@@ -214,7 +243,7 @@ export default function DocEmailComposeSheet({
           <button
             type="button"
             className="btn-brand w-full !py-2.5 text-sm"
-            disabled={saving || emailNeedsPolicy}
+            disabled={saving || emailNeedsPolicy || filingBlocked}
             onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
             data-testid="doc-send-local"
           >
@@ -225,7 +254,7 @@ export default function DocEmailComposeSheet({
             <button
               type="button"
               className="btn-brand !py-2.5 text-sm"
-              disabled={saving || emailNeedsPolicy}
+              disabled={saving || emailNeedsPolicy || filingBlocked}
               onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_QBO })}
               data-testid="doc-save-sync-send"
             >
@@ -234,7 +263,7 @@ export default function DocEmailComposeSheet({
             <button
               type="button"
               className="btn !py-2.5 text-sm bg-brand-soft text-brand"
-              disabled={saving || emailNeedsPolicy}
+              disabled={saving || emailNeedsPolicy || filingBlocked}
               onClick={() => onSend?.({ ...sendOpts(), docSource: DOC_SOURCE_LOCAL })}
               data-testid="doc-send-local"
             >
